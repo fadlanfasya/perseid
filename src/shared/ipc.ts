@@ -1,0 +1,309 @@
+import type { Collection, CookieEntry, Environment, FileEncodingMode, HistoryEntry, HttpMethod, RequestDefinition, ResponseSummary, WorkspaceSettings } from './domain'
+import type { WorkspaceData } from './storage'
+import type { RunReport, SequenceDefinition, StepInputPrompt } from './testing'
+
+export const IPC_CHANNELS = {
+  getAppInfo: 'app:get-info',
+  getWorkspace: 'workspace:get',
+  saveWorkspace: 'workspace:save',
+  executeRequest: 'request:execute',
+  cancelRequest: 'request:cancel',
+  getHistory: 'history:get',
+  clearHistory: 'history:clear',
+  getCookies: 'cookies:get',
+  clearCookies: 'cookies:clear',
+  executeSequence: 'sequence:execute',
+  sequencePrompt: 'sequence:prompt',
+  submitSequencePrompt: 'sequence:prompt-submit',
+  sequenceProgress: 'sequence:progress',
+  realtimeConnect: 'realtime:connect',
+  realtimeSend: 'realtime:send',
+  realtimeDisconnect: 'realtime:disconnect',
+  realtimeEvent: 'realtime:event',
+  getRunReports: 'reports:get',
+  clearRunReports: 'reports:clear',
+  importOpenApi: 'openapi:import',
+  exportOpenApi: 'openapi:export',
+  getMcpInfo: 'mcp:get-info',
+  testMcpServer: 'mcp:test',
+  pickFile: 'dialog:pick-file',
+  encodeFile: 'file:encode',
+  getWorkspaceStorage: 'workspace:storage-info',
+  pickWorkspaceFolder: 'workspace:pick-folder',
+  switchWorkspaceStorage: 'workspace:switch-storage',
+  reloadWorkspaceStorage: 'workspace:reload-storage'
+} as const
+
+export interface McpToolSummary {
+  name: string
+  title: string
+  description: string
+  category: 'inspect' | 'execute' | 'manage'
+  readOnly: boolean
+  destructive: boolean
+}
+
+export interface McpResourceSummary {
+  uri: string
+  name: string
+  description: string
+}
+
+export interface McpServerInfoSnapshot {
+  cliScriptPath: string
+  cliScriptExists: boolean
+  workspacePath: string
+  nodeCommand: string
+  protocolVersion: string
+  tools: McpToolSummary[]
+  resources: McpResourceSummary[]
+}
+
+export interface McpServerTestResult {
+  ok: boolean
+  durationMs: number
+  protocolVersion?: string
+  serverName?: string
+  serverVersion?: string
+  toolCount?: number
+  resourceCount?: number
+  error?: string
+}
+
+export interface AppInfo {
+  name: string
+  version: string
+  platform: string
+}
+
+export interface SaveWorkspaceInput {
+  collections: Collection[]
+  environments: Environment[]
+  sequences: SequenceDefinition[]
+  settings: WorkspaceSettings
+  secretChanges: Record<string, string | null>
+}
+
+export interface ExecuteRequestInput {
+  runId: string
+  request: RequestDefinition
+}
+
+export interface ScriptVariableChange {
+  action: 'set' | 'unset'
+  key: string
+  secret: boolean
+  valuePreview?: string
+}
+
+export interface ScriptLogEntry {
+  level: 'log' | 'warn' | 'error'
+  message: string
+}
+
+export interface ScriptPhaseResult {
+  phase: 'preRequest' | 'postResponse'
+  durationMs: number
+  changes: ScriptVariableChange[]
+  logs: ScriptLogEntry[]
+  error?: string
+}
+
+export interface ScriptExecutionSummary {
+  preRequest?: ScriptPhaseResult
+  postResponse?: ScriptPhaseResult
+}
+
+export interface ExecuteRequestResult {
+  runId: string
+  startedAt: string
+  response: ResponseSummary
+  cancelled: boolean
+  historyError?: string
+  scriptResult?: ScriptExecutionSummary
+  workspaceUpdated?: boolean
+  updatedEnvironmentName?: string
+}
+
+export interface ExecuteSequenceInput {
+  runId: string
+  sequenceId: string
+  dataRows?: Array<Record<string, string>>
+}
+
+export interface SequencePromptRequest {
+  runId: string
+  stepId: string
+  stepIndex: number
+  totalSteps: number
+  requestName: string
+  method: HttpMethod
+  url: string
+  prompts: StepInputPrompt[]
+}
+
+export interface SequencePromptResponse {
+  runId: string
+  stepId: string
+  cancelled: boolean
+  values: Record<string, string>
+  fileModes?: Record<string, FileEncodingMode>
+}
+
+export interface PickFileInput {
+  title?: string
+  accept?: string
+  includePreview?: boolean
+  base64Format?: 'base64' | 'dataUrl'
+}
+
+export interface PickedFileResult {
+  cancelled: boolean
+  filePath?: string
+  fileName?: string
+  mimeType?: string
+  sizeBytes?: number
+  base64Preview?: string
+  base64Length?: number
+  error?: string
+}
+
+export interface EncodeFileInput {
+  filePath: string
+  format: 'base64' | 'dataUrl'
+  previewOnly?: boolean
+}
+
+export interface EncodeFileResult {
+  ok: boolean
+  fileName?: string
+  mimeType?: string
+  sizeBytes?: number
+  value?: string
+  preview?: string
+  length?: number
+  error?: string
+}
+
+export interface WorkspaceStorageInfo {
+  mode: 'local' | 'folder'
+  path: string
+  folderPath?: string
+  recentFolders: string[]
+  isGitRepo?: boolean
+  gitBranch?: string
+  gitChangedFiles?: number
+}
+
+export interface PickWorkspaceFolderResult {
+  cancelled: boolean
+  folderPath?: string
+  hasManifest?: boolean
+  isEmpty?: boolean
+  isGitRepo?: boolean
+  gitBranch?: string
+}
+
+export interface SwitchWorkspaceStorageInput {
+  mode: 'local' | 'folder'
+  folderPath?: string
+  exportCurrent?: boolean
+}
+
+export interface WorkspaceReloadResult {
+  storage: WorkspaceStorageInfo
+  workspace: WorkspaceData
+}
+
+export interface SequenceStepProgressEvent {
+  runId: string
+  sequenceId: string
+  stepId: string
+  stepIndex: number
+  totalSteps: number
+  phase: 'waiting' | 'prompting' | 'running' | 'retrying' | 'polling' | 'passed' | 'failed' | 'skipped' | 'cancelled'
+  attempt?: number
+  maxAttempts?: number
+  delayMs?: number
+  iterationIndex?: number
+  totalIterations?: number
+  durationMs?: number
+  httpStatus?: number
+  error?: string
+}
+
+export interface OpenApiImportInput {
+  content: string
+  name?: string
+}
+
+export interface OpenApiExportInput {
+  collection: Collection
+}
+
+export interface OpenApiImportResult {
+  collection: Collection
+  warnings: string[]
+}
+
+export type ImportOpenApiResult = OpenApiImportResult
+
+export interface OpenApiExportResult {
+  openApi: string
+}
+
+export type ExportOpenApiResult = string
+
+export interface RealtimeConnectInput {
+  sessionId: string
+  protocol: 'ws' | 'sse'
+  url: string
+  headers?: Record<string, string>
+}
+
+export interface RealtimeSendInput {
+  sessionId: string
+  payload: string
+}
+
+export interface RealtimeStreamEvent {
+  sessionId: string
+  kind: 'status' | 'message' | 'error'
+  status?: 'connecting' | 'open' | 'closed'
+  direction?: 'in' | 'out'
+  eventType?: string
+  data: string
+  timestamp: string
+}
+
+export interface PerseidBridge {
+  getAppInfo(): Promise<AppInfo>
+  getWorkspace(): Promise<WorkspaceData>
+  saveWorkspace(input: SaveWorkspaceInput): Promise<WorkspaceData>
+  executeRequest(input: ExecuteRequestInput): Promise<ExecuteRequestResult>
+  cancelRequest(runId: string): Promise<boolean>
+  getHistory(): Promise<HistoryEntry[]>
+  clearHistory(): Promise<void>
+  getCookies(): Promise<CookieEntry[]>
+  clearCookies(): Promise<void>
+  executeSequence(input: ExecuteSequenceInput): Promise<RunReport>
+  onSequencePrompt(listener: (prompt: SequencePromptRequest) => void): () => void
+  submitSequencePrompt(input: SequencePromptResponse): Promise<boolean>
+  onSequenceProgress(listener: (progress: SequenceStepProgressEvent) => void): () => void
+  realtimeConnect(input: RealtimeConnectInput): Promise<boolean>
+  realtimeSend(input: RealtimeSendInput): Promise<boolean>
+  realtimeDisconnect(sessionId: string): Promise<boolean>
+  onRealtimeEvent(listener: (event: RealtimeStreamEvent) => void): () => void
+  getRunReports(): Promise<RunReport[]>
+  clearRunReports(): Promise<void>
+  importOpenApi(input: OpenApiImportInput): Promise<OpenApiImportResult>
+  exportOpenApi(input: OpenApiExportInput): Promise<string>
+  getMcpInfo(): Promise<McpServerInfoSnapshot>
+  testMcpServer(): Promise<McpServerTestResult>
+  pickFile(input?: PickFileInput): Promise<PickedFileResult>
+  encodeFile(input: EncodeFileInput): Promise<EncodeFileResult>
+  getWorkspaceStorage(): Promise<WorkspaceStorageInfo>
+  pickWorkspaceFolder(): Promise<PickWorkspaceFolderResult>
+  switchWorkspaceStorage(input: SwitchWorkspaceStorageInput): Promise<WorkspaceReloadResult>
+  reloadWorkspaceStorage(): Promise<WorkspaceReloadResult>
+}

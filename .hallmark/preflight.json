@@ -1,0 +1,22 @@
+{
+  "scanned": "2026-12-02",
+  "findings": {
+    "fonts": "Inter UI + JetBrains Mono code tokens with system sans/mono fallbacks under Electron strict default-src 'self' CSP; outlined Jockey One SVG markword.",
+    "palette": "Slate-Cobalt OKLCH palette with Astral/Starlight Indigo brand accent (dark default + light mode via data-theme).",
+    "motion": "State-only 120ms/180ms transitions with prefers-reduced-motion fallback; zero decorative animation.",
+    "spacing": "Strict 4px spacing scale tokens (--space-3xs 2px, --space-2xs 4px through --space-2xl 40px) across all controls and panes.",
+    "framework": "Electron 45, React 19, TypeScript, Vite 8, token-first renderer stylesheets (tokens.css, base.css, styles.css)."
+  },
+  "preserve": [
+    "all Electron IPC, storage, safeStorage encryption, scripting, sequence runner, and test wiring",
+    "Perseid Jockey One horizontal markword, Astral/Starlight Indigo brand identity, and dark/light theme toggle",
+    "collections multi-tab persistence, cURL import, code snippet generator, command palette, Docs, and report exports"
+  ],
+  "introduce": [
+    "Slim 44px topbar and 68px Postman-style vertical icon rail (replacing bulky 164px horizontal blocks)",
+    "244px dense collection drawer with 28px rows and text-only semantic HTTP method labels",
+    "34px top-ruled Postman open-request tabs and 36px unified HTTP command bar",
+    "Flat hairline spreadsheet key-value grid for Params and Headers",
+    "0 FAIL / 0 REFLEX Hallmark static sweep with every color and spacing token lifted to tokens.css"
+  ]
+}

@@ -1,0 +1,212 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "Perseid Fixture API",
+    "description": "A deterministic local API for request-client and sequence-runner verification.",
+    "version": "1.0.0"
+  },
+  "servers": [
+    {
+      "url": "http://127.0.0.1:8787/api",
+      "description": "Local development server"
+    }
+  ],
+  "paths": {
+    "/health": {
+      "get": {
+        "operationId": "getHealth",
+        "summary": "Check API health",
+        "responses": {
+          "200": {
+            "description": "The API is available.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["status"],
+                  "properties": {
+                    "status": { "type": "string", "example": "ok" }
+                  }
+                },
+                "example": { "status": "ok" }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/echo": {
+      "get": {
+        "operationId": "echoRequest",
+        "summary": "Return request metadata",
+        "description": "Development-only endpoint for verifying request URLs, headers, and bodies.",
+        "responses": {
+          "200": {
+            "description": "The received request metadata.",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/Echo" }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "operationId": "echoRequestBody",
+        "summary": "Echo a submitted request body",
+        "description": "Development-only endpoint for verifying request body formats.",
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": { "schema": {} },
+            "text/plain": { "schema": { "type": "string" } },
+            "application/x-www-form-urlencoded": { "schema": { "type": "object" } },
+            "multipart/form-data": { "schema": { "type": "object" } }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The received request metadata.",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/Echo" }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/users": {
+      "get": {
+        "operationId": "listUsers",
+        "summary": "List users",
+        "responses": {
+          "200": {
+            "description": "The current users.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": { "$ref": "#/components/schemas/User" }
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "operationId": "createUser",
+        "summary": "Create a user",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/NewUser" },
+              "example": {
+                "name": "Katherine Johnson",
+                "email": "katherine@example.test"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "The created user.",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/User" }
+              }
+            }
+          },
+          "400": {
+            "description": "The request body is invalid.",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/Error" }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/users/{userId}": {
+      "get": {
+        "operationId": "getUser",
+        "summary": "Get a user by ID",
+        "parameters": [
+          { "$ref": "#/components/parameters/UserId" }
+        ],
+        "responses": {
+          "200": {
+            "description": "The requested user.",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/User" }
+              }
+            }
+          },
+          "404": {
+            "description": "The user does not exist.",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/Error" },
+                "example": { "message": "User not found." }
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "parameters": {
+      "UserId": {
+        "name": "userId",
+        "in": "path",
+        "required": true,
+        "description": "The unique user identifier.",
+        "schema": { "type": "string", "example": "usr_001" }
+      }
+    },
+    "schemas": {
+      "NewUser": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["name", "email"],
+        "properties": {
+          "name": { "type": "string", "minLength": 1 },
+          "email": { "type": "string", "format": "email" }
+        }
+      },
+      "User": {
+        "type": "object",
+        "required": ["id", "name", "email"],
+        "properties": {
+          "id": { "type": "string", "example": "usr_001" },
+          "name": { "type": "string", "example": "Ada Lovelace" },
+          "email": { "type": "string", "format": "email", "example": "ada@example.test" }
+        }
+      },
+      "Echo": {
+        "type": "object",
+        "required": ["method", "url", "body"],
+        "properties": {
+          "method": { "type": "string", "example": "POST" },
+          "url": { "type": "string", "example": "/api/echo?search=hello" },
+          "authorization": { "type": ["string", "null"] },
+          "apiKey": { "type": ["string", "null"] },
+          "testHeader": { "type": ["string", "null"] },
+          "contentType": { "type": ["string", "null"] },
+          "body": { "type": "string" }
+        }
+      },
+      "Error": {
+        "type": "object",
+        "required": ["message"],
+        "properties": {
+          "message": { "type": "string" }
+        }
+      }
+    }
+  }
+}

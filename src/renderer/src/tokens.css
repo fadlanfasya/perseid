@@ -1,0 +1,125 @@
+:root {
+  color-scheme: dark;
+
+  /* Perseid Slate-Cobalt high-density Postman workbench palette (dark default) */
+  --color-paper: oklch(16% 0.011 255);
+  --color-paper-2: oklch(19.5% 0.013 255);
+  --color-paper-3: oklch(24% 0.015 255);
+  --color-input-bg: oklch(13.5% 0.01 255);
+
+  --color-ink: oklch(95% 0.008 255);
+  --color-ink-2: oklch(82% 0.014 255);
+  --color-muted: oklch(68% 0.016 255);
+  --color-faint: oklch(57% 0.016 255);
+
+  --color-rule: oklch(27.5% 0.014 255);
+  --color-rule-2: oklch(38% 0.018 255);
+  --color-backdrop: oklch(10% 0.012 255 / 0.64);
+  --color-shadow: oklch(8% 0.01 255 / 0.32);
+
+  /* Astral/Starlight Cobalt primary accent */
+  --color-accent: oklch(64% 0.175 262);
+  --color-accent-hover: oklch(69% 0.175 262);
+  --color-accent-ink: oklch(98.5% 0.005 255);
+  --color-accent-soft: oklch(25% 0.048 262);
+  --color-focus: oklch(72% 0.16 262);
+
+  /* Semantic HTTP method & status colors */
+  --color-ok: oklch(74% 0.14 162);
+  --color-ok-soft: oklch(23% 0.038 162);
+  --color-warn: oklch(79% 0.14 78);
+  --color-warn-soft: oklch(25% 0.042 78);
+  --color-info: oklch(74% 0.13 245);
+  --color-info-soft: oklch(24% 0.042 245);
+  --color-bad: oklch(71% 0.165 22);
+  --color-bad-soft: oklch(24% 0.048 22);
+
+  /* Precision developer typography (Brand Guidelines: Inter UI + JetBrains Mono code) */
+  --font-display: "Inter", "Plus Jakarta Sans", "Segoe UI", ui-sans-serif, system-ui, sans-serif;
+  --font-body: "Inter", "Plus Jakarta Sans", "Segoe UI", ui-sans-serif, system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", "Cascadia Mono", "Consolas", ui-monospace, monospace;
+
+  /* Slim Postman-density app type ramp (fixed 1.125 ratio) */
+  --text-2xs: 11px;
+  --text-xs: 12px;
+  --text-sm: 13px;
+  --text-md: 13px;
+  --text-lg: 15px;
+  --text-title: 16px;
+  --text-section: 18px;
+  --text-index: 22px;
+  --tracking-display: -0.015em;
+  --weight-regular: 400;
+  --weight-strong: 600;
+  --weight-heavy: 700;
+
+  /* Strict 4px spacing scale (with 2px optical hairline step) */
+  --space-3xs: 2px;
+  --space-2xs: 4px;
+  --space-xs: 8px;
+  --space-sm: 12px;
+  --space-md: 16px;
+  --space-lg: 24px;
+  --space-xl: 32px;
+  --space-2xl: 40px;
+
+  /* Crisp slim geometry */
+  --radius-control: 4px;
+  --radius-card: 6px;
+  --radius-pill: 999px;
+  --rule-hair: 1px;
+  --rule-bar: 1px;
+  --rule-accent: 2px;
+
+  /* Slim Postman workbench ergonomics */
+  --control-height: 32px;
+  --command-height: 36px;
+  --topbar-height: 44px;
+  --rail-width: 84px;
+  --panel-width: 268px;
+
+  /* Z layers */
+  --z-base: 1;
+  --z-sticky: 200;
+  --z-sticky-nav: 300;
+  --z-toast: 500;
+
+  /* Motion */
+  --ease-out: cubic-bezier(0.2, 0.8, 0.2, 1);
+  --dur-micro: 120ms;
+  --dur-short: 180ms;
+}
+
+:root[data-theme="light"] {
+  color-scheme: light;
+
+  --color-paper: oklch(98.5% 0.004 255);
+  --color-paper-2: oklch(95.5% 0.007 255);
+  --color-paper-3: oklch(91.5% 0.01 255);
+  --color-input-bg: oklch(99% 0.003 255);
+
+  --color-ink: oklch(20% 0.02 255);
+  --color-ink-2: oklch(34% 0.02 255);
+  --color-muted: oklch(49% 0.02 255);
+  --color-faint: oklch(58% 0.018 255);
+
+  --color-rule: oklch(86% 0.014 255);
+  --color-rule-2: oklch(68% 0.018 255);
+  --color-backdrop: oklch(18% 0.015 255 / 0.44);
+  --color-shadow: oklch(18% 0.015 255 / 0.12);
+
+  --color-accent: oklch(50% 0.2 268);
+  --color-accent-hover: oklch(45% 0.2 268);
+  --color-accent-ink: oklch(98.5% 0.004 255);
+  --color-accent-soft: oklch(93% 0.032 268);
+  --color-focus: oklch(50% 0.2 268);
+
+  --color-ok: oklch(44% 0.13 162);
+  --color-ok-soft: oklch(93% 0.035 162);
+  --color-warn: oklch(49% 0.14 68);
+  --color-warn-soft: oklch(94% 0.04 75);
+  --color-info: oklch(47% 0.15 250);
+  --color-info-soft: oklch(93% 0.035 250);
+  --color-bad: oklch(49% 0.17 22);
+  --color-bad-soft: oklch(94% 0.035 22);
+}

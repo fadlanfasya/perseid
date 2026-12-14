@@ -1,0 +1,16 @@
+[package]
+name = "perseid-core"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+uuid.workspace = true
+chrono.workspace = true
+thiserror.workspace = true
+url.workspace = true
+base64.workspace = true
+dirs.workspace = true
+ureq.workspace = true
+boa_engine.workspace = true
