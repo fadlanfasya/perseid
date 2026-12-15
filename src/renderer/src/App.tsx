@@ -5,6 +5,7 @@ import type {
   ExecuteRequestResult,
   SequencePromptRequest,
   SwitchWorkspaceStorageInput,
+  VaultStatus,
   WorkspaceStorageInfo
 } from '../../shared/ipc'
 import type { WorkspaceData } from '../../shared/storage'
@@ -19,11 +20,12 @@ import { ReportsView } from './ReportsView'
 import { SequencesView } from './SequencesView'
 import { SequencePromptModal } from './SequencePromptModal'
 import { SettingsView, type SettingsTab } from './SettingsView'
+import { VaultView } from './VaultView'
 import perseidHorizontalColor from './assets/perseid-horizontal-color.svg'
 import perseidHorizontalDark from './assets/perseid-horizontal-dark.svg'
 import { cloneRequest, createCollection, createId } from './workspace-utils'
 
-type Section = 'collections' | 'environments' | 'history' | 'sequences' | 'reports' | 'docs' | 'streams' | 'settings'
+type Section = 'collections' | 'environments' | 'vault' | 'history' | 'sequences' | 'reports' | 'docs' | 'streams' | 'settings'
 
 const navigation: { id: Section; label: string; detail: string; icon: ReactNode }[] = [
   {
@@ -44,6 +46,17 @@ const navigation: { id: Section; label: string; detail: string; icon: ReactNode 
       <svg width="18" height="18" viewBox="0 0 18 18" fill="none" stroke="currentColor" strokeWidth="1.75" aria-hidden="true">
         <rect x="2.5" y="2.5" width="13" height="13" />
         <path d="M2.5 7.5h13M7.5 7.5v8" />
+      </svg>
+    )
+  },
+  {
+    id: 'vault',
+    label: 'Vault',
+    detail: 'Lockable secret vault',
+    icon: (
+      <svg width="18" height="18" viewBox="0 0 18 18" fill="none" stroke="currentColor" strokeWidth="1.75" aria-hidden="true">
+        <rect x="3.5" y="8" width="11" height="7.5" rx="1.5" />
+        <path d="M6 8V5.75a3 3 0 0 1 6 0V8" />
       </svg>
     )
   },
@@ -146,6 +159,11 @@ function App() {
   const [pendingRequestId, setPendingRequestId] = useState<string | null>(null)
   const [openImportCounter, setOpenImportCounter] = useState(0)
   const [storageInfo, setStorageInfo] = useState<WorkspaceStorageInfo | null>(null)
+  const [vaultStatus, setVaultStatus] = useState<VaultStatus>({ unlocked: false, hasPassphrase: false, secretCount: 0 })
+  const workspaceRef = useRef<WorkspaceData | null>(null)
+  const secretChangesRef = useRef<Record<string, string | null>>({})
+  workspaceRef.current = workspace
+  secretChangesRef.current = secretChanges
 
   useEffect(() => {
     document.documentElement.dataset.theme = theme
@@ -178,6 +196,9 @@ function App() {
     window.perseid.getWorkspaceStorage?.()
       .then((info) => { if (active) setStorageInfo(info) })
       .catch(() => { /* optional storage status */ })
+    window.perseid.getVaultStatus?.()
+      .then((status) => { if (active) setVaultStatus(status) })
+      .catch(() => { /* optional vault status */ })
 
     const unsubscribePrompt = window.perseid.onSequencePrompt((promptRequest) => {
       if (active) setActivePrompt(promptRequest)
@@ -194,6 +215,7 @@ function App() {
       if (!current) return current
       const draft = structuredClone(current)
       mutator(draft)
+      workspaceRef.current = draft
       return draft
     })
     setDirty(true)
@@ -214,7 +236,11 @@ function App() {
   }
 
   function changeSecret(id: string, value: string | null): void {
-    setSecretChanges((current) => ({ ...current, [id]: value }))
+    setSecretChanges((current) => {
+      const next = { ...current, [id]: value }
+      secretChangesRef.current = next
+      return next
+    })
     setDirty(true)
     setNotice(null)
   }
@@ -281,18 +307,21 @@ function App() {
   }
 
   async function saveWorkspace(options?: { silent?: boolean }): Promise<WorkspaceData | null> {
-    if (!workspace || saving) return null
+    const currentWorkspace = workspaceRef.current
+    if (!currentWorkspace || saving) return null
     setSaving(true)
     setError(null)
     if (!options?.silent) setNotice(null)
     try {
       const saved = await window.perseid.saveWorkspace({
-        collections: workspace.collections,
-        environments: workspace.environments,
-        sequences: workspace.sequences,
-        settings: workspace.settings,
-        secretChanges
+        collections: currentWorkspace.collections,
+        environments: currentWorkspace.environments,
+        sequences: currentWorkspace.sequences,
+        settings: currentWorkspace.settings,
+        secretChanges: secretChangesRef.current
       })
+      workspaceRef.current = saved
+      secretChangesRef.current = {}
       setWorkspace(saved)
       setSecretChanges({})
       setDirty(false)
@@ -301,10 +330,49 @@ function App() {
       window.perseid.getWorkspaceStorage?.()
         .then((info) => setStorageInfo(info))
         .catch(() => { /* ignore */ })
+      window.perseid.getVaultStatus?.()
+        .then((status) => setVaultStatus(status))
+        .catch(() => { /* ignore */ })
       return saved
     } catch (reason) {
       setError(errorMessage(reason))
       return null
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  async function commitVaultChange(
+    mutator: (environments: Environment[]) => void,
+    secretPatch: Record<string, string | null>
+  ): Promise<boolean> {
+    const current = workspaceRef.current
+    if (!current) return false
+    const draft = structuredClone(current)
+    mutator(draft.environments)
+    const mergedSecrets = { ...secretChangesRef.current, ...secretPatch }
+    setSaving(true)
+    setError(null)
+    try {
+      const saved = await window.perseid.saveWorkspace({
+        collections: draft.collections,
+        environments: draft.environments,
+        sequences: draft.sequences,
+        settings: draft.settings,
+        secretChanges: mergedSecrets
+      })
+      workspaceRef.current = saved
+      secretChangesRef.current = {}
+      setWorkspace(saved)
+      setSecretChanges({})
+      setDirty(false)
+      setDirtyRequestIds(new Set())
+      const status = await window.perseid.getVaultStatus()
+      setVaultStatus(status)
+      return true
+    } catch (reason) {
+      setError(errorMessage(reason))
+      return false
     } finally {
       setSaving(false)
     }
@@ -349,7 +417,7 @@ function App() {
       if (scriptError) {
         setError(`Script error: ${scriptError}`)
       } else if (hasConfiguredScript && !result.cancelled && !result.scriptResult) {
-        setError('Scripts did not run because Electron main process needs a restart. Stop and re-run "npm run dev".')
+        setError('Configured script did not return a result. Restart Perseid and try again.')
       }
     } catch (reason) {
       setError(errorMessage(reason))
@@ -630,6 +698,31 @@ function App() {
             ))}
           </nav>
           <div className="sidebar-footer">
+            <button
+              type="button"
+              className={`vault-footer-btn ${vaultStatus.unlocked ? 'unlocked' : 'locked'}`}
+              title={vaultStatus.unlocked ? 'Vault unlocked — click to lock now' : 'Vault locked — click to open Vault'}
+              onClick={() => {
+                if (vaultStatus.unlocked) {
+                  void window.perseid.lockVault().then((st) => {
+                    setVaultStatus(st)
+                    setNotice('Secret vault locked.')
+                  })
+                } else {
+                  setSection('vault')
+                }
+              }}
+            >
+              <svg width="13" height="13" viewBox="0 0 18 18" fill="none" stroke="currentColor" strokeWidth="1.75" aria-hidden="true">
+                <rect x="3.5" y="8" width="11" height="7.5" rx="1.5" />
+                {vaultStatus.unlocked ? (
+                  <path d="M6 8V5.5a3 3 0 0 1 5.6-1.5" />
+                ) : (
+                  <path d="M6 8V5.75a3 3 0 0 1 6 0V8" />
+                )}
+              </svg>
+              <span>{vaultStatus.unlocked ? 'Lock' : 'Vault'}</span>
+            </button>
             <div className="local-status">
               {storageInfo?.mode === 'folder'
                 ? `Git${storageInfo.gitBranch ? ` · ${storageInfo.gitBranch}` : ' folder'}`
@@ -688,9 +781,22 @@ function App() {
                   <EnvironmentsView
                     environments={workspace.environments}
                     activeEnvironmentId={workspace.settings.activeEnvironmentId}
+                    vaultUnlocked={vaultStatus.unlocked}
+                    onOpenVault={() => setSection('vault')}
                     onChange={changeEnvironments}
                     onDelete={deleteEnvironment}
                     onSecretChange={changeSecret}
+                  />
+                ) : section === 'vault' ? (
+                  <VaultView
+                    environments={workspace.environments}
+                    vaultStatus={vaultStatus}
+                    onVaultStatusChange={setVaultStatus}
+                    onCommitVaultChange={commitVaultChange}
+                    onNotify={(message) => {
+                      setError(null)
+                      setNotice(message)
+                    }}
                   />
                 ) : section === 'history' ? (
                   <HistoryView

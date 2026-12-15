@@ -23,6 +23,10 @@ import {
   type SequencePromptResponse,
   type SequenceStepProgressEvent,
   type SwitchWorkspaceStorageInput,
+  type VaultRevealResult,
+  type VaultSecretsResult,
+  type VaultStatus,
+  type VaultUnlockResult,
   type WorkspaceReloadResult,
   type WorkspaceStorageInfo
 } from '../shared/ipc'
@@ -99,7 +103,19 @@ const bridge: PerseidBridge = {
   switchWorkspaceStorage: (input: SwitchWorkspaceStorageInput) =>
     ipcRenderer.invoke(IPC_CHANNELS.switchWorkspaceStorage, input) as Promise<WorkspaceReloadResult>,
   reloadWorkspaceStorage: () =>
-    ipcRenderer.invoke(IPC_CHANNELS.reloadWorkspaceStorage) as Promise<WorkspaceReloadResult>
+    ipcRenderer.invoke(IPC_CHANNELS.reloadWorkspaceStorage) as Promise<WorkspaceReloadResult>,
+  getVaultStatus: () =>
+    ipcRenderer.invoke(IPC_CHANNELS.getVaultStatus) as Promise<VaultStatus>,
+  setupVaultPassphrase: (input: { currentPassphrase?: string; newPassphrase: string | null }) =>
+    ipcRenderer.invoke(IPC_CHANNELS.setupVaultPassphrase, input) as Promise<VaultUnlockResult>,
+  unlockVault: (input: { passphrase?: string }) =>
+    ipcRenderer.invoke(IPC_CHANNELS.unlockVault, input) as Promise<VaultUnlockResult>,
+  lockVault: () =>
+    ipcRenderer.invoke(IPC_CHANNELS.lockVault) as Promise<VaultStatus>,
+  getVaultSecrets: () =>
+    ipcRenderer.invoke(IPC_CHANNELS.getVaultSecrets) as Promise<VaultSecretsResult>,
+  revealSecret: (variableId: string) =>
+    ipcRenderer.invoke(IPC_CHANNELS.revealSecret, variableId) as Promise<VaultRevealResult>
 }
 
 contextBridge.exposeInMainWorld('perseid', bridge)

@@ -66,7 +66,7 @@
             <button class="btn-quiet btn-quiet--sm" type="button" data-copy='Get-FileHash "Perseid Setup 0.1.0.exe" -Algorithm SHA256'>Copy</button>
           </div>
 
-          <p class="hero__note">Windows 10 and 11 (x64). Local files only.</p>
+          <p class="hero__note">5.2 MB Windows build (Go + WebView2). Local files only.</p>
         </div>
 
         <figure class="hero__stage">
@@ -172,8 +172,8 @@
               <g>
                 <rect class="map-node-box" x="316" y="48" width="240" height="124" rx="8" />
                 <text class="map-label" x="336" y="84">Secrets vault</text>
-                <text class="map-sub" x="336" y="110">Windows DPAPI cipher</text>
-                <text class="map-code" x="336" y="144">safeStorage</text>
+                <text class="map-sub" x="336" y="110">Windows DPAPI + PIN</text>
+                <text class="map-code" x="336" y="144">DPAPI vault</text>
               </g>
 
               <g>
@@ -199,7 +199,7 @@
             </li>
             <li>
               <h3>Secrets vault</h3>
-              <p>Windows DPAPI ciphertext kept out of Git.</p>
+              <p>Lockable DPAPI vault, kept out of Git.</p>
             </li>
             <li>
               <h3>Sequence runner</h3>
@@ -264,7 +264,7 @@
           </div>
           <div class="row-item">
             <dt>Secrets</dt>
-            <dd>Windows DPAPI encryption via Electron safeStorage, redacted in history, reports, and MCP.</dd>
+            <dd>Lockable DPAPI vault with optional PIN, redacted across history, reports, and MCP.</dd>
           </div>
           <div class="row-item">
             <dt>Import and snippets</dt>
@@ -282,7 +282,7 @@
       <div class="container">
         <div class="section-head">
           <h2 id="platforms-title">Windows x64 packages</h2>
-          <p class="lead">Windows 10 and 11, no Node.js needed. Uninstall keeps data.</p>
+          <p class="lead">Go + WebView2 builds for Windows 10 and 11. Uninstall keeps data.</p>
         </div>
 
         <div class="table-wrap">
@@ -299,16 +299,16 @@
             <tbody>
               <tr>
                 <td class="pkg-name">Perseid Setup 0.1.0.exe</td>
-                <td>Per-user NSIS installer, Start Menu and Desktop shortcuts</td>
-                <td class="num">116.7&nbsp;MB</td>
-                <td class="pkg-hash"><code>ab18a181…ef11d658</code></td>
+                <td>Per-user NSIS installer with shortcuts</td>
+                <td class="num">5.2&nbsp;MB</td>
+                <td class="pkg-hash"><code>e07b89a6…154668be</code></td>
                 <td><a class="pkg-action" href="https://github.com/fadlanfasya/perseid/releases/latest" rel="noopener noreferrer">Download</a></td>
               </tr>
               <tr>
                 <td class="pkg-name">Perseid-0.1.0-portable.exe</td>
-                <td>Standalone portable executable, no install step</td>
-                <td class="num">105.8&nbsp;MB</td>
-                <td class="pkg-hash"><code>1fdf0651…597c36b</code></td>
+                <td>Standalone portable binary, no install</td>
+                <td class="num">17.9&nbsp;MB</td>
+                <td class="pkg-hash"><code>42f612f5…12630a21</code></td>
                 <td><a class="pkg-action" href="https://github.com/fadlanfasya/perseid/releases/latest" rel="noopener noreferrer">Download</a></td>
               </tr>
               <tr>
@@ -330,15 +330,15 @@
         </div>
 
         <div class="verify-bar cut">
-          <p>Unsigned Windows builds. Check the SHA-256 hash, then choose More info and Run anyway in SmartScreen.</p>
+          <p>Unsigned builds. Verify SHA-256, then pick More info and Run anyway in SmartScreen.</p>
           <div class="verify-hashes">
             <div class="cmd-chip cut cut--sm">
-              <code>ab18a181a8581ad8e581d6f7fd91a8280f3fc1a9e125d2cfbcab8e5aef11d658</code>
-              <button class="btn-quiet btn-quiet--sm" type="button" data-copy="AB18A181A8581AD8E581D6F7FD91A8280F3FC1A9E125D2CFBCAB8E5AEF11D658">Copy setup</button>
+              <code>e07b89a6c44de008771f4a6527e12f14d74798a11a585df024351701154668be</code>
+              <button class="btn-quiet btn-quiet--sm" type="button" data-copy="E07B89A6C44DE008771F4A6527E12F14D74798A11A585DF024351701154668BE">Copy setup</button>
             </div>
             <div class="cmd-chip cut cut--sm">
-              <code>1fdf0651def03ca0cb85cc9390badda6a0717d349a1867e880efb789f597c36b</code>
-              <button class="btn-quiet btn-quiet--sm" type="button" data-copy="1FDF0651DEF03CA0CB85CC9390BADDA6A0717D349A1867E880EFB789F597C36B">Copy portable</button>
+              <code>42f612f5df97dcfea36e67f495142b1d8040c9e472cb1c130bf830eb12630a21</code>
+              <button class="btn-quiet btn-quiet--sm" type="button" data-copy="42F612F5DF97DCFEA36E67F495142B1D8040C9E472CB1C130BF830EB12630A21">Copy portable</button>
             </div>
           </div>
         </div>
@@ -349,7 +349,7 @@
       <div class="container close-band__grid">
         <div class="close-band__copy">
           <h2 id="close-title">Run it on your own machine</h2>
-          <p class="lead">Install the Windows build, or launch the portable binary straight from a folder.</p>
+          <p class="lead">Install on Windows, or run the portable binary from any folder.</p>
           <div class="close-band__actions">
             <a class="key" href="https://github.com/fadlanfasya/perseid/releases/latest" rel="noopener noreferrer">Download for Windows</a>
             <a class="btn-quiet" href="https://github.com/fadlanfasya/perseid/issues" rel="noopener noreferrer">Report an issue</a>
@@ -387,7 +387,7 @@
 
       <div class="footer-meta">
         <p>Perseid local-first API client. No account, no telemetry.</p>
-        <p>Windows x64 desktop build.</p>
+        <p>Go, Wails, and WebView2 for Windows x64.</p>
       </div>
     </div>
   </footer>

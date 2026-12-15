@@ -1,6 +1,7 @@
 import { spawn } from 'node:child_process'
+import { randomBytes, scryptSync, timingSafeEqual } from 'node:crypto'
 import { existsSync } from 'node:fs'
-import { readFile, stat, writeFile } from 'node:fs/promises'
+import { readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { basename, join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { app, BrowserWindow, dialog, ipcMain, shell, type IpcMainInvokeEvent } from 'electron'
@@ -861,6 +862,116 @@ void app.whenReady().then(async () => {
     assertTrustedSender(event)
     const [storage, workspace] = await Promise.all([buildStorageInfo(), workspaceStore.load()])
     return { storage, workspace }
+  })
+
+  // Lockable Secret Vault IPC
+  const vaultMetaPath = join(userDataDir, 'vault-meta.json')
+  let vaultUnlocked = false
+  interface VaultMeta { saltBase64?: string; hashBase64?: string }
+  const readVaultMeta = async (): Promise<VaultMeta> => {
+    try {
+      return JSON.parse(await readFile(vaultMetaPath, 'utf8')) as VaultMeta
+    } catch {
+      return {}
+    }
+  }
+  const verifyVaultPass = (meta: VaultMeta, pass: string): boolean => {
+    if (!meta.saltBase64 || !meta.hashBase64) return true
+    const salt = Buffer.from(meta.saltBase64, 'base64')
+    const expected = Buffer.from(meta.hashBase64, 'base64')
+    const actual = scryptSync(pass, salt, 32)
+    return actual.length === expected.length && timingSafeEqual(actual, expected)
+  }
+  const getSecretCount = async (): Promise<number> => {
+    const ws = await workspaceStore.load()
+    return ws.environments.reduce((acc, env) => acc + env.variables.filter((v) => v.secret).length, 0)
+  }
+  const getVaultStatusSnapshot = async () => {
+    const [meta, secretCount] = await Promise.all([readVaultMeta(), getSecretCount()])
+    return { unlocked: vaultUnlocked, hasPassphrase: Boolean(meta.saltBase64 && meta.hashBase64), secretCount }
+  }
+
+  ipcMain.handle(IPC_CHANNELS.getVaultStatus, async (event) => {
+    assertTrustedSender(event)
+    return getVaultStatusSnapshot()
+  })
+  ipcMain.handle(IPC_CHANNELS.lockVault, async (event) => {
+    assertTrustedSender(event)
+    vaultUnlocked = false
+    return getVaultStatusSnapshot()
+  })
+  ipcMain.handle(IPC_CHANNELS.unlockVault, async (event, input: { passphrase?: string } = {}) => {
+    assertTrustedSender(event)
+    const meta = await readVaultMeta()
+    if (!verifyVaultPass(meta, input?.passphrase ?? '')) {
+      return { ok: false, status: await getVaultStatusSnapshot(), error: 'Incorrect vault PIN or passphrase.' }
+    }
+    vaultUnlocked = true
+    return { ok: true, status: await getVaultStatusSnapshot() }
+  })
+  ipcMain.handle(
+    IPC_CHANNELS.setupVaultPassphrase,
+    async (event, input: { currentPassphrase?: string; newPassphrase: string | null }) => {
+      assertTrustedSender(event)
+      const meta = await readVaultMeta()
+      if (!verifyVaultPass(meta, input?.currentPassphrase ?? '')) {
+        return { ok: false, status: await getVaultStatusSnapshot(), error: 'Current vault PIN or passphrase is incorrect.' }
+      }
+      const next = input?.newPassphrase
+      if (!next || !next.trim()) {
+        await rm(vaultMetaPath, { force: true })
+        vaultUnlocked = true
+        return { ok: true, status: await getVaultStatusSnapshot() }
+      }
+      if (next.length < 4) {
+        return { ok: false, status: await getVaultStatusSnapshot(), error: 'Vault PIN or passphrase must be at least 4 characters.' }
+      }
+      const salt = randomBytes(16)
+      const hash = scryptSync(next, salt, 32)
+      await writeFile(vaultMetaPath, `${JSON.stringify({ saltBase64: salt.toString('base64'), hashBase64: hash.toString('base64') }, null, 2)}\n`, 'utf8')
+      vaultUnlocked = true
+      return { ok: true, status: await getVaultStatusSnapshot() }
+    }
+  )
+  ipcMain.handle(IPC_CHANNELS.getVaultSecrets, async (event) => {
+    assertTrustedSender(event)
+    const ws = await workspaceStore.load()
+    const encMap = workspaceStore instanceof WorkspaceStore
+      ? await workspaceStore.exportEncryptedSecrets()
+      : {}
+    const items = ws.environments.flatMap((env) =>
+      env.variables
+        .filter((v) => v.secret)
+        .map((v) => {
+          const enc = encMap[v.id]
+          let value: string | undefined
+          if (vaultUnlocked && enc) {
+            try { value = secretCipher.decrypt(enc) } catch { /* ignore */ }
+          }
+          return {
+            environmentId: env.id,
+            environmentName: env.name,
+            variableId: v.id,
+            key: v.key,
+            enabled: v.enabled,
+            hasValue: Boolean(v.hasValue || enc),
+            ...(value !== undefined ? { value } : {})
+          }
+        })
+    )
+    return { unlocked: vaultUnlocked, items }
+  })
+  ipcMain.handle(IPC_CHANNELS.revealSecret, async (event, variableId: string) => {
+    assertTrustedSender(event)
+    if (!vaultUnlocked) return { ok: false, error: 'Unlock the Vault first to view secret values.' }
+    const encMap = workspaceStore instanceof WorkspaceStore ? await workspaceStore.exportEncryptedSecrets() : {}
+    const enc = encMap[variableId]
+    if (!enc) return { ok: true, value: '' }
+    try {
+      return { ok: true, value: secretCipher.decrypt(enc) }
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : 'Unable to decrypt secret.' }
+    }
   })
 
   createWindow()

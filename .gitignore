@@ -3,6 +3,7 @@ node_modules/
 .test-data/
 out/
 dist/
+dist-wails/
 .env
 .env.*
 !.env.example
@@ -12,6 +13,9 @@ coverage/
 .DS_Store
 Thumbs.db
 poc-cpui/
+poc-wails/
+desktop/frontend/dist/
+desktop/build/bin/
 packages/cli/index.cjs
 packages/cli/LICENSE
 packages/cli/*.tgz

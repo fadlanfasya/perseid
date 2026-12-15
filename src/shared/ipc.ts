@@ -31,7 +31,13 @@ export const IPC_CHANNELS = {
   getWorkspaceStorage: 'workspace:storage-info',
   pickWorkspaceFolder: 'workspace:pick-folder',
   switchWorkspaceStorage: 'workspace:switch-storage',
-  reloadWorkspaceStorage: 'workspace:reload-storage'
+  reloadWorkspaceStorage: 'workspace:reload-storage',
+  getVaultStatus: 'vault:status',
+  setupVaultPassphrase: 'vault:setup',
+  unlockVault: 'vault:unlock',
+  lockVault: 'vault:lock',
+  getVaultSecrets: 'vault:secrets',
+  revealSecret: 'vault:reveal'
 } as const
 
 export interface McpToolSummary {
@@ -215,6 +221,39 @@ export interface WorkspaceReloadResult {
   workspace: WorkspaceData
 }
 
+export interface VaultStatus {
+  unlocked: boolean
+  hasPassphrase: boolean
+  secretCount: number
+}
+
+export interface VaultSecretItem {
+  environmentId: string
+  environmentName: string
+  variableId: string
+  key: string
+  enabled: boolean
+  hasValue: boolean
+  value?: string
+}
+
+export interface VaultUnlockResult {
+  ok: boolean
+  status: VaultStatus
+  error?: string
+}
+
+export interface VaultSecretsResult {
+  unlocked: boolean
+  items: VaultSecretItem[]
+}
+
+export interface VaultRevealResult {
+  ok: boolean
+  value?: string
+  error?: string
+}
+
 export interface SequenceStepProgressEvent {
   runId: string
   sequenceId: string
@@ -306,4 +345,10 @@ export interface PerseidBridge {
   pickWorkspaceFolder(): Promise<PickWorkspaceFolderResult>
   switchWorkspaceStorage(input: SwitchWorkspaceStorageInput): Promise<WorkspaceReloadResult>
   reloadWorkspaceStorage(): Promise<WorkspaceReloadResult>
+  getVaultStatus(): Promise<VaultStatus>
+  setupVaultPassphrase(input: { currentPassphrase?: string; newPassphrase: string | null }): Promise<VaultUnlockResult>
+  unlockVault(input: { passphrase?: string }): Promise<VaultUnlockResult>
+  lockVault(): Promise<VaultStatus>
+  getVaultSecrets(): Promise<VaultSecretsResult>
+  revealSecret(variableId: string): Promise<VaultRevealResult>
 }
