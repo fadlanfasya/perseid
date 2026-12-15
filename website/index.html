@@ -1,0 +1,398 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Perseid, local-first desktop API client and sequence runner</title>
+  <meta name="description" content="Perseid is a local-first Windows API client for HTTP requests, ordered test sequences, OS-encrypted secrets, realtime streams, and MCP automation.">
+  <link rel="icon" type="image/svg+xml" href="./images/perseid-icon.svg">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Familjen+Grotesk:wght@500;600&family=IBM+Plex+Sans:wght@400;500&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="./css/page.css">
+  <script>document.documentElement.classList.add('js');</script>
+</head>
+<body>
+  <a class="skip" href="#main">Skip to content</a>
+
+  <header class="site-nav">
+    <div class="container site-nav__inner">
+      <a class="brand" href="#top" aria-label="Perseid home">
+        <img src="./images/perseid-logo.svg" width="112" height="33" alt="Perseid">
+      </a>
+
+      <nav aria-label="Primary">
+        <ul class="nav-links">
+          <li><a href="#screens">Screens</a></li>
+          <li><a href="#flow">Sequence flow</a></li>
+          <li><a href="#compare">Local storage</a></li>
+          <li><a href="#platforms">Windows builds</a></li>
+        </ul>
+      </nav>
+
+      <div class="nav-actions">
+        <a class="btn-quiet btn-quiet--sm" href="https://github.com/fadlanfasya/perseid" rel="noopener noreferrer">GitHub</a>
+      </div>
+
+      <details class="nav-menu">
+        <summary class="btn-quiet btn-quiet--sm">Menu</summary>
+        <div class="nav-drawer cut">
+          <a href="#screens">Screens</a>
+          <a href="#flow">Sequence flow</a>
+          <a href="#compare">Local storage</a>
+          <a href="#platforms">Windows builds</a>
+          <a href="https://github.com/fadlanfasya/perseid" rel="noopener noreferrer">GitHub</a>
+        </div>
+      </details>
+    </div>
+  </header>
+
+  <main id="main">
+    <section class="hero" id="top" aria-labelledby="hero-title">
+      <canvas class="hero__field" data-ascii-field aria-hidden="true"></canvas>
+
+      <div class="container hero__grid">
+        <div class="hero__copy">
+          <h1 id="hero-title">Local HTTP, in sequence.</h1>
+          <p class="lead hero__lead">A Windows API client with ordered tests and zero cloud sync.</p>
+
+          <div class="hero__actions">
+            <a class="key" href="https://github.com/fadlanfasya/perseid/releases/latest" rel="noopener noreferrer">Download for Windows</a>
+            <a class="btn-quiet" href="#platforms">Portable build</a>
+          </div>
+
+          <div class="cmd-chip cut cut--sm">
+            <code>Get-FileHash "Perseid Setup 0.1.0.exe" -Algorithm SHA256</code>
+            <button class="btn-quiet btn-quiet--sm" type="button" data-copy='Get-FileHash "Perseid Setup 0.1.0.exe" -Algorithm SHA256'>Copy</button>
+          </div>
+
+          <p class="hero__note">Windows 10 and 11 (x64). Local files only.</p>
+        </div>
+
+        <figure class="hero__stage">
+          <div class="hero__frame" data-slot="hero" data-kind="product" data-alt="Perseid desktop HTTP workbench with collections drawer, JSON request body, and 201 Created response">
+            <img
+              src="./images/perseid-workbench.png"
+              width="2880"
+              height="1800"
+              alt="Perseid desktop HTTP workbench showing Orders and Accounts API collection, POST request body, and 201 OK JSON response"
+              fetchpriority="high">
+          </div>
+          <figcaption class="hero__caption">Perseid workbench running a local POST request.</figcaption>
+        </figure>
+      </div>
+
+      <button class="btn-quiet btn-quiet--sm hero__pause" type="button" data-field-toggle aria-pressed="false">Pause field</button>
+    </section>
+
+    <section class="section-screens" id="screens" aria-labelledby="screens-title">
+      <div class="container">
+        <div class="section-head">
+          <h2 id="screens-title">Three views, one workspace</h2>
+          <p class="lead">Sequences, reports, and collection docs in one window.</p>
+        </div>
+
+        <div data-switch>
+          <div class="tray" role="tablist" aria-label="Perseid desktop screens">
+            <button class="tray__tab" role="tab" type="button" id="tab-seq" aria-controls="panel-seq" aria-selected="true">Sequences</button>
+            <button class="tray__tab" role="tab" type="button" id="tab-rep" aria-controls="panel-rep" aria-selected="false" tabindex="-1">Run reports</button>
+            <button class="tray__tab" role="tab" type="button" id="tab-doc" aria-controls="panel-doc" aria-selected="false" tabindex="-1">API docs</button>
+          </div>
+
+          <figure class="screen-panel" role="tabpanel" id="panel-seq" aria-labelledby="tab-seq">
+            <div class="screen-panel__frame" data-slot="screen-sequences" data-kind="product" data-alt="Perseid sequence canvas with four chained API steps">
+              <img
+                src="./images/perseid-sequences.png"
+                width="2880"
+                height="1800"
+                alt="Perseid sequence builder chaining health check, create account, get account by ID, and webhook payload verification"
+                loading="lazy">
+            </div>
+            <figcaption class="screen-panel__meta">
+              <h3 class="screen-panel__title">Ordered multi-step flows</h3>
+              <p class="screen-panel__desc">Chain requests, extract variables, iterate CSV or JSON tables, and halt on failed checks.</p>
+            </figcaption>
+          </figure>
+
+          <figure class="screen-panel" role="tabpanel" id="panel-rep" aria-labelledby="tab-rep">
+            <div class="screen-panel__frame" data-slot="screen-reports" data-kind="product" data-alt="Perseid run report showing passed assertions and extracted variables">
+              <img
+                src="./images/perseid-reports.png"
+                width="2880"
+                height="1800"
+                alt="Perseid sequence run report showing four passed steps, extracted variables, response JSON, and HTML, Markdown, and JUnit XML export controls"
+                loading="lazy">
+            </div>
+            <figcaption class="screen-panel__meta">
+              <h3 class="screen-panel__title">Redacted per-step reports</h3>
+              <p class="screen-panel__desc">Inspect pass status, timings, and redacted secrets, then export HTML, Markdown, or JUnit XML.</p>
+            </figcaption>
+          </figure>
+
+          <figure class="screen-panel" role="tabpanel" id="panel-doc" aria-labelledby="tab-doc">
+            <div class="screen-panel__frame" data-slot="screen-docs" data-kind="product" data-alt="Perseid local API documentation view">
+              <img
+                src="./images/perseid-docs.png"
+                width="2880"
+                height="1800"
+                alt="Perseid local API documentation listing endpoints, headers, query parameters, encrypted auth inheritance, and Markdown export"
+                loading="lazy">
+            </div>
+            <figcaption class="screen-panel__meta">
+              <h3 class="screen-panel__title">Collection docs on disk</h3>
+              <p class="screen-panel__desc">Browse inherited auth and headers, copy cURL snippets, or export docs to Markdown.</p>
+            </figcaption>
+          </figure>
+        </div>
+      </div>
+    </section>
+
+    <section class="section-flow" id="flow" aria-labelledby="flow-title">
+      <div class="container">
+        <div class="section-head">
+          <h2 id="flow-title">Collection to report, all local</h2>
+          <p class="lead">Files, Windows secrets, test runs, and MCP stay on disk.</p>
+        </div>
+
+        <div class="map-shell">
+          <div class="map-svg-wrap">
+            <svg class="map-svg" viewBox="0 0 1160 220" role="img" aria-label="Perseid local execution map from workspace files and Windows DPAPI vault through HTTP and sequence runner to reports and MCP server">
+              <path class="map-edge" d="M 260 110 H 316" />
+              <path class="map-edge map-edge--signal" d="M 556 110 H 612" />
+              <path class="map-edge map-edge--signal" d="M 852 110 H 908" />
+              <path class="map-edge" d="M 436 164 V 196 H 1028 V 164" />
+
+              <g>
+                <rect class="map-node-box" x="12" y="48" width="248" height="124" rx="8" />
+                <text class="map-label" x="32" y="84">Workspace files</text>
+                <text class="map-sub" x="32" y="110">Atomic JSON or Git YAML</text>
+                <text class="map-code" x="32" y="144">perseid.yaml</text>
+              </g>
+
+              <g>
+                <rect class="map-node-box" x="316" y="48" width="240" height="124" rx="8" />
+                <text class="map-label" x="336" y="84">Secrets vault</text>
+                <text class="map-sub" x="336" y="110">Windows DPAPI cipher</text>
+                <text class="map-code" x="336" y="144">safeStorage</text>
+              </g>
+
+              <g>
+                <rect class="map-node-box map-node-box--active" x="612" y="48" width="240" height="124" rx="8" />
+                <text class="map-label" x="632" y="84">Sequence runner</text>
+                <text class="map-sub" x="632" y="110">HTTP, streams, scripts</text>
+                <text class="map-code" x="632" y="144">extract {{userId}}</text>
+              </g>
+
+              <g>
+                <rect class="map-node-box" x="908" y="48" width="240" height="124" rx="8" />
+                <text class="map-label" x="928" y="84">Reports and MCP</text>
+                <text class="map-sub" x="928" y="110">HTML, JUnit, AI stdio</text>
+                <text class="map-code" x="928" y="144">perseid mcp</text>
+              </g>
+            </svg>
+          </div>
+
+          <ol class="map-legend">
+            <li>
+              <h3>Workspace files</h3>
+              <p>Atomic JSON or Git-tracked YAML folders.</p>
+            </li>
+            <li>
+              <h3>Secrets vault</h3>
+              <p>Windows DPAPI ciphertext kept out of Git.</p>
+            </li>
+            <li>
+              <h3>Sequence runner</h3>
+              <p>HTTP, WebSocket, and SSE with scripts and checks.</p>
+            </li>
+            <li>
+              <h3>Reports and MCP</h3>
+              <p>Redacted exports plus local stdio tools for AI.</p>
+            </li>
+          </ol>
+        </div>
+
+        <div class="graphite-band">
+          <div class="graphite-band__head">
+            <div>
+              <h3>Headless MCP stdio server</h3>
+              <p class="graphite-band__note">Connect Claude, Cursor, VS Code, or Antigravity locally.</p>
+            </div>
+            <button class="btn-quiet btn-quiet--sm btn-quiet--dark" type="button" data-copy='{"mcpServers":{"perseid":{"command":"npx","args":["-y","perseid-cli","mcp"]}}}'>Copy config</button>
+          </div>
+
+          <div class="graphite-panes">
+            <div class="code-pane">
+              <span class="code-pane__file">mcp-client-config.json</span>
+              <pre><code>{
+  <span class="tok">"mcpServers"</span>: {
+    <span class="tok">"perseid"</span>: {
+      <span class="tok">"command"</span>: "npx",
+      <span class="tok">"args"</span>: ["-y", "perseid-cli", "mcp"]
+    }
+  }
+}</code></pre>
+            </div>
+
+            <div class="code-pane">
+              <span class="code-pane__file">step-output.json</span>
+              <pre><code>{
+  <span class="tok">"status"</span>: 201,
+  <span class="tok">"extracted"</span>: {
+    <span class="tok">"userId"</span>: "acc_0196c",
+    <span class="tok">"sessionSecret"</span>: "[REDACTED]"
+  },
+  <span class="tok">"assertionsPassed"</span>: 2
+}</code></pre>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="section-compare" id="compare" aria-labelledby="compare-title">
+      <div class="container rows-layout">
+        <div class="rows-layout__head">
+          <h2 id="compare-title">Without cloud lock-in</h2>
+          <p class="lead">Plain files on disk, no login wall.</p>
+        </div>
+
+        <dl class="rows-list">
+          <div class="row-item">
+            <dt>Storage</dt>
+            <dd>Versioned JSON in %APPDATA%\perseid, or a YAML folder committed with your repository.</dd>
+          </div>
+          <div class="row-item">
+            <dt>Secrets</dt>
+            <dd>Windows DPAPI encryption via Electron safeStorage, redacted in history, reports, and MCP.</dd>
+          </div>
+          <div class="row-item">
+            <dt>Import and snippets</dt>
+            <dd>Import Postman, OpenAPI 3.x, or cURL, and generate snippets in six languages.</dd>
+          </div>
+          <div class="row-item">
+            <dt>Protocols</dt>
+            <dd>HTTP, HTTPS, WebSocket, and SSE streams, with side-by-side response diffing.</dd>
+          </div>
+        </dl>
+      </div>
+    </section>
+
+    <section class="section-platforms" id="platforms" aria-labelledby="platforms-title">
+      <div class="container">
+        <div class="section-head">
+          <h2 id="platforms-title">Windows x64 packages</h2>
+          <p class="lead">Windows 10 and 11, no Node.js needed. Uninstall keeps data.</p>
+        </div>
+
+        <div class="table-wrap">
+          <table class="pkg-table">
+            <thead>
+              <tr>
+                <th scope="col">Package</th>
+                <th scope="col">Format</th>
+                <th scope="col">Size</th>
+                <th scope="col">SHA-256</th>
+                <th scope="col">Link</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td class="pkg-name">Perseid Setup 0.1.0.exe</td>
+                <td>Per-user NSIS installer, Start Menu and Desktop shortcuts</td>
+                <td class="num">116.7&nbsp;MB</td>
+                <td class="pkg-hash"><code>ab18a181…ef11d658</code></td>
+                <td><a class="pkg-action" href="https://github.com/fadlanfasya/perseid/releases/latest" rel="noopener noreferrer">Download</a></td>
+              </tr>
+              <tr>
+                <td class="pkg-name">Perseid-0.1.0-portable.exe</td>
+                <td>Standalone portable executable, no install step</td>
+                <td class="num">105.8&nbsp;MB</td>
+                <td class="pkg-hash"><code>1fdf0651…597c36b</code></td>
+                <td><a class="pkg-action" href="https://github.com/fadlanfasya/perseid/releases/latest" rel="noopener noreferrer">Download</a></td>
+              </tr>
+              <tr>
+                <td class="pkg-name">npm i -g perseid-cli</td>
+                <td>Headless CLI and MCP stdio server on npm</td>
+                <td class="num">~331&nbsp;KB</td>
+                <td class="pkg-hash"><code>node 20+</code></td>
+                <td><a class="pkg-action" href="https://www.npmjs.com/package/perseid-cli" rel="noopener noreferrer">npm</a></td>
+              </tr>
+              <tr>
+                <td class="pkg-name">macOS and Linux</td>
+                <td>DMG and AppImage build targets</td>
+                <td class="num">Planned</td>
+                <td class="pkg-hash"><code>upcoming</code></td>
+                <td><a class="pkg-action" href="https://github.com/fadlanfasya/perseid" rel="noopener noreferrer">Source</a></td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+
+        <div class="verify-bar cut">
+          <p>Unsigned Windows builds. Check the SHA-256 hash, then choose More info and Run anyway in SmartScreen.</p>
+          <div class="verify-hashes">
+            <div class="cmd-chip cut cut--sm">
+              <code>ab18a181a8581ad8e581d6f7fd91a8280f3fc1a9e125d2cfbcab8e5aef11d658</code>
+              <button class="btn-quiet btn-quiet--sm" type="button" data-copy="AB18A181A8581AD8E581D6F7FD91A8280F3FC1A9E125D2CFBCAB8E5AEF11D658">Copy setup</button>
+            </div>
+            <div class="cmd-chip cut cut--sm">
+              <code>1fdf0651def03ca0cb85cc9390badda6a0717d349a1867e880efb789f597c36b</code>
+              <button class="btn-quiet btn-quiet--sm" type="button" data-copy="1FDF0651DEF03CA0CB85CC9390BADDA6A0717D349A1867E880EFB789F597C36B">Copy portable</button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="close-band" id="download" aria-labelledby="close-title">
+      <div class="container close-band__grid">
+        <div class="close-band__copy">
+          <h2 id="close-title">Run it on your own machine</h2>
+          <p class="lead">Install the Windows build, or launch the portable binary straight from a folder.</p>
+          <div class="close-band__actions">
+            <a class="key" href="https://github.com/fadlanfasya/perseid/releases/latest" rel="noopener noreferrer">Download for Windows</a>
+            <a class="btn-quiet" href="https://github.com/fadlanfasya/perseid/issues" rel="noopener noreferrer">Report an issue</a>
+          </div>
+        </div>
+
+        <figure class="close-band__figure">
+          <div class="close-band__frame" data-slot="close-light" data-kind="product" data-alt="Perseid workbench in light studio mode">
+            <img
+              src="./images/perseid-workbench-light.png"
+              width="2880"
+              height="1800"
+              alt="Perseid desktop API client running in Light mode with POST request body and 201 OK response"
+              loading="lazy">
+          </div>
+        </figure>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container">
+      <div class="footer-mast">
+        <a class="brand" href="#top" aria-label="Perseid home">
+          <img src="./images/perseid-logo.svg" width="150" height="44" alt="Perseid">
+        </a>
+
+        <ul class="footer-links">
+          <li><a href="https://github.com/fadlanfasya/perseid/releases" rel="noopener noreferrer">Releases</a></li>
+          <li><a href="https://github.com/fadlanfasya/perseid" rel="noopener noreferrer">Repository</a></li>
+          <li><a href="https://github.com/fadlanfasya/perseid/issues" rel="noopener noreferrer">Issues</a></li>
+          <li><a href="https://github.com/fadlanfasya/perseid/blob/master/LICENSE" rel="noopener noreferrer">License</a></li>
+        </ul>
+      </div>
+
+      <div class="footer-meta">
+        <p>Perseid local-first API client. No account, no telemetry.</p>
+        <p>Windows x64 desktop build.</p>
+      </div>
+    </div>
+  </footer>
+
+  <script src="./js/main.js" defer></script>
+  <script>window.hallmarkSlots = (m) => { for (const [k, v] of Object.entries(m)) { const s = document.querySelector(`[data-slot="${k}"]`); if (!s) continue; const im = new Image(); im.src = typeof v === 'string' ? v : v.src; im.alt = (typeof v === 'object' && v.alt) || s.dataset.alt || ''; s.querySelectorAll(':scope > img').forEach((o) => o.remove()); s.prepend(im); } }; document.querySelectorAll('[data-slot] img').forEach((i) => { if (i.complete && !i.naturalWidth) i.remove(); else i.addEventListener('error', () => i.remove(), { once: true }); });</script>
+</body>
+</html>

@@ -1,0 +1,40 @@
+{
+  "name": "perseid-cli",
+  "version": "0.1.0",
+  "description": "Headless CLI and MCP stdio server for Perseid — run sequential API tests, export JUnit/HTML/Markdown reports, and connect AI agents locally.",
+  "license": "GPL-3.0-only",
+  "author": "Perseid",
+  "homepage": "https://github.com/fadlanfasya/perseid#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/fadlanfasya/perseid.git",
+    "directory": "packages/cli"
+  },
+  "bugs": {
+    "url": "https://github.com/fadlanfasya/perseid/issues"
+  },
+  "keywords": [
+    "perseid",
+    "api-client",
+    "api-testing",
+    "http",
+    "cli",
+    "mcp",
+    "model-context-protocol",
+    "openapi",
+    "postman",
+    "local-first"
+  ],
+  "bin": {
+    "perseid": "./index.cjs",
+    "perseid-cli": "./index.cjs"
+  },
+  "files": [
+    "index.cjs",
+    "README.md",
+    "LICENSE"
+  ],
+  "engines": {
+    "node": ">=20.0.0"
+  }
+}

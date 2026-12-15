@@ -12,3 +12,6 @@ coverage/
 .DS_Store
 Thumbs.db
 poc-cpui/
+packages/cli/index.cjs
+packages/cli/LICENSE
+packages/cli/*.tgz

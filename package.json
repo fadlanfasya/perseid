@@ -12,6 +12,8 @@
     "postinstall": "node scripts/install-electron.cjs",
     "dev": "electron-vite dev",
     "build:cli": "node scripts/build-cli.mjs",
+    "pack:cli": "npm run build:cli && npm pack --dry-run ./packages/cli",
+    "publish:cli": "npm run build:cli && npm publish ./packages/cli --access public",
     "build": "npm run typecheck && electron-vite build && npm run build:cli",
     "pack:win": "npm run build && electron-builder --win --dir",
     "dist:win": "npm run build && electron-builder --win",
