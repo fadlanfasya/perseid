@@ -3,6 +3,7 @@ import type { RunReport } from '../../shared/testing'
 
 interface SequenceResultModalProps {
   report: RunReport
+  isActive?: boolean
   onClose: () => void
   onRunAgain: () => void
   onViewReports?: () => void
@@ -10,11 +11,13 @@ interface SequenceResultModalProps {
 
 export function SequenceResultModal({
   report,
+  isActive = true,
   onClose,
   onRunAgain,
   onViewReports
 }: SequenceResultModalProps) {
   useEffect(() => {
+    if (!isActive) return
     function handleKeyDown(event: KeyboardEvent) {
       if (event.key === 'Escape') {
         event.preventDefault()
@@ -23,13 +26,38 @@ export function SequenceResultModal({
     }
     window.addEventListener('keydown', handleKeyDown)
     return () => window.removeEventListener('keydown', handleKeyDown)
-  }, [onClose])
+  }, [isActive, onClose])
 
-  const passedCount = report.steps.filter((s) => s.status === 'passed').length
-  const failedCount = report.steps.filter((s) => s.status === 'failed').length
-  const skippedCount = report.steps.filter((s) => s.status === 'skipped' || s.status === 'cancelled').length
+  const steps = report.steps ?? []
+  const passedCount = steps.filter((s) => s.status === 'passed').length
+  const failedCount = steps.filter((s) => s.status === 'failed').length
+  const skippedCount = steps.filter((s) => s.status === 'skipped' || s.status === 'cancelled').length
   const iterations = report.iterations
   const passedIterations = iterations ? iterations.filter((iter) => iter.status === 'passed').length : 0
+
+  const MAX_VISIBLE_STEPS = 200
+  const visibleStepEntries: Array<{ step: RunReport['steps'][number]; index: number }> = []
+  if (steps.length <= MAX_VISIBLE_STEPS) {
+    for (let i = 0; i < steps.length; i += 1) {
+      visibleStepEntries.push({ step: steps[i], index: i })
+    }
+  } else {
+    const included = new Set<number>()
+    // Prioritize failed/cancelled entries first (up to 100), then fill up to MAX_VISIBLE_STEPS
+    for (let i = 0; i < steps.length && visibleStepEntries.length < 100; i += 1) {
+      if (steps[i].status === 'failed' || steps[i].status === 'cancelled') {
+        visibleStepEntries.push({ step: steps[i], index: i })
+        included.add(i)
+      }
+    }
+    for (let i = 0; i < steps.length && visibleStepEntries.length < MAX_VISIBLE_STEPS; i += 1) {
+      if (!included.has(i)) {
+        visibleStepEntries.push({ step: steps[i], index: i })
+      }
+    }
+    visibleStepEntries.sort((a, b) => a.index - b.index)
+  }
+  const hiddenStepCount = steps.length - visibleStepEntries.length
 
   const title =
     report.status === 'passed'
@@ -59,26 +87,26 @@ export function SequenceResultModal({
           </div>
           <p className="sequence-result-subtitle">
             {report.sequenceName}
-            {iterations ? ` · ${passedIterations}/${iterations.length} data rows passed` : ''}
+            {iterations ? ` · ${passedIterations.toLocaleString()}/${iterations.length.toLocaleString()} data rows passed` : ''}
           </p>
         </div>
 
         <dl className="sequence-result-stats">
           <div>
             <dt>Passed</dt>
-            <dd className="stat-ok">{passedCount}</dd>
+            <dd className="stat-ok">{passedCount.toLocaleString()}</dd>
           </div>
           <div>
             <dt>Failed</dt>
-            <dd className={failedCount > 0 ? 'stat-bad' : ''}>{failedCount}</dd>
+            <dd className={failedCount > 0 ? 'stat-bad' : ''}>{failedCount.toLocaleString()}</dd>
           </div>
           <div>
             <dt>Skipped</dt>
-            <dd>{skippedCount}</dd>
+            <dd>{skippedCount.toLocaleString()}</dd>
           </div>
           <div>
             <dt>Duration</dt>
-            <dd>{report.durationMs.toFixed(0)} ms</dd>
+            <dd>{(report.durationMs ?? 0).toFixed(0)} ms</dd>
           </div>
         </dl>
 
@@ -87,8 +115,13 @@ export function SequenceResultModal({
         )}
 
         <div className="sequence-result-steps">
-          {report.steps.map((step, index) => {
-            const failedAssertion = step.assertions.find((a) => !a.passed)
+          {hiddenStepCount > 0 && (
+            <p className="sequence-result-subtitle">
+              Showing {visibleStepEntries.length} of {steps.length.toLocaleString()} step results ({hiddenStepCount.toLocaleString()} omitted for speed).
+            </p>
+          )}
+          {visibleStepEntries.map(({ step, index }) => {
+            const failedAssertion = (step.assertions ?? []).find((a) => !a.passed)
             const detail = step.error ?? failedAssertion?.message
             return (
               <div
@@ -109,7 +142,7 @@ export function SequenceResultModal({
                   )}
                 </div>
                 <div className="sequence-result-step-meta">
-                  <span className="sequence-result-time">{step.durationMs.toFixed(0)} ms</span>
+                  <span className="sequence-result-time">{(step.durationMs ?? 0).toFixed(0)} ms</span>
                   <span className={`run-status run-${step.status}`}>{step.status}</span>
                 </div>
                 {detail && <p className="sequence-result-step-error">{detail}</p>}

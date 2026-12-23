@@ -50,23 +50,29 @@ function validateRequestBody(value: unknown, path: string): void {
 
   if (value.type === 'none') return
   if (value.type === 'raw') {
+    if (value.format === undefined) value.format = 'json'
     if (!['json', 'text', 'xml'].includes(value.format as string)) {
       throw new Error(`Invalid workspace: ${path}.format is unsupported.`)
     }
+    if (value.content === undefined) value.content = ''
     assertString(value.content, `${path}.content`)
     return
   }
   if (value.type === 'graphql') {
+    if (value.query === undefined) value.query = ''
+    if (value.variables === undefined) value.variables = ''
     assertString(value.query, `${path}.query`)
     assertString(value.variables, `${path}.variables`)
     return
   }
   if (value.type === 'urlencoded') {
+    if (value.fields === undefined) value.fields = []
     assertArray(value.fields, `${path}.fields`)
     value.fields.forEach((field, index) => validateKeyValue(field, `${path}.fields[${index}]`))
     return
   }
   if (value.type === 'multipart') {
+    if (value.fields === undefined) value.fields = []
     assertArray(value.fields, `${path}.fields`)
     value.fields.forEach((field, index) => {
       const fieldPath = `${path}.fields[${index}]`
@@ -75,8 +81,10 @@ function validateRequestBody(value: unknown, path: string): void {
       assertString(field.key, `${fieldPath}.key`)
       assertBoolean(field.enabled, `${fieldPath}.enabled`)
       if (field.type === 'text') {
+        if (field.value === undefined) field.value = ''
         assertString(field.value, `${fieldPath}.value`)
       } else if (field.type === 'file') {
+        if (field.filePath === undefined) field.filePath = ''
         assertString(field.filePath, `${fieldPath}.filePath`)
         if (field.encoding !== undefined && !['file', 'base64', 'dataUrl'].includes(field.encoding as string)) {
           throw new Error(`Invalid workspace: ${fieldPath}.encoding is unsupported.`)
@@ -95,15 +103,21 @@ function validateAuth(value: unknown, path: string): void {
   assertString(value.type, `${path}.type`)
   if (value.type === 'none' || value.type === 'inherit') return
   if (value.type === 'basic') {
+    if (value.username === undefined) value.username = ''
+    if (value.passwordSecretId === undefined) value.passwordSecretId = ''
     assertString(value.username, `${path}.username`)
     assertString(value.passwordSecretId, `${path}.passwordSecretId`)
     return
   }
   if (value.type === 'bearer') {
+    if (value.tokenSecretId === undefined) value.tokenSecretId = ''
     assertString(value.tokenSecretId, `${path}.tokenSecretId`)
     return
   }
   if (value.type === 'apiKey') {
+    if (value.key === undefined) value.key = ''
+    if (value.valueSecretId === undefined) value.valueSecretId = ''
+    if (value.placement === undefined) value.placement = 'header'
     assertString(value.key, `${path}.key`)
     assertString(value.valueSecretId, `${path}.valueSecretId`)
     if (!['header', 'query'].includes(value.placement as string)) {
@@ -145,8 +159,10 @@ function validateRequest(value: unknown, path: string): void {
     throw new Error(`Invalid workspace: ${path}.method is unsupported.`)
   }
   assertString(value.url, `${path}.url`)
+  if (value.query === undefined) value.query = []
   assertArray(value.query, `${path}.query`)
   value.query.forEach((entry, index) => validateKeyValue(entry, `${path}.query[${index}]`))
+  if (value.headers === undefined) value.headers = []
   assertArray(value.headers, `${path}.headers`)
   value.headers.forEach((entry, index) => validateKeyValue(entry, `${path}.headers[${index}]`))
   validateAuth(value.auth, `${path}.auth`)
@@ -300,8 +316,10 @@ function validateSequenceStep(value: unknown, path: string): asserts value is Se
     assertArray(value.prompts, `${path}.prompts`)
     value.prompts.forEach((entry, index) => validateStepInputPrompt(entry, `${path}.prompts[${index}]`))
   }
+  if (value.extractions === undefined) value.extractions = []
   assertArray(value.extractions, `${path}.extractions`)
   value.extractions.forEach((entry, index) => validateExtraction(entry, `${path}.extractions[${index}]`))
+  if (value.assertions === undefined) value.assertions = []
   assertArray(value.assertions, `${path}.assertions`)
   value.assertions.forEach((entry, index) => validateAssertion(entry, `${path}.assertions[${index}]`))
 }
@@ -368,8 +386,10 @@ function validateFolder(value: unknown, path: string): void {
     assertArray(value.headers, `${path}.headers`)
     value.headers.forEach((entry, index) => validateKeyValue(entry, `${path}.headers[${index}]`))
   }
+  if (value.folders === undefined) value.folders = []
   assertArray(value.folders, `${path}.folders`)
   value.folders.forEach((folder, index) => validateFolder(folder, `${path}.folders[${index}]`))
+  if (value.requests === undefined) value.requests = []
   assertArray(value.requests, `${path}.requests`)
   value.requests.forEach((request, index) => validateRequest(request, `${path}.requests[${index}]`))
 }
@@ -387,8 +407,10 @@ function validateCollections(value: unknown): void {
       assertArray(collection.headers, `${path}.headers`)
       collection.headers.forEach((entry, headerIndex) => validateKeyValue(entry, `${path}.headers[${headerIndex}]`))
     }
+    if (collection.folders === undefined) collection.folders = []
     assertArray(collection.folders, `${path}.folders`)
     collection.folders.forEach((folder, folderIndex) => validateFolder(folder, `${path}.folders[${folderIndex}]`))
+    if (collection.requests === undefined) collection.requests = []
     assertArray(collection.requests, `${path}.requests`)
     collection.requests.forEach((request, requestIndex) => validateRequest(request, `${path}.requests[${requestIndex}]`))
   })
@@ -416,6 +438,7 @@ function validateEnvironments(value: unknown): void {
 
 function validateSettings(value: unknown): void {
   assertRecord(value, 'settings')
+  if (value.activeEnvironmentId === undefined) value.activeEnvironmentId = null
   if (value.activeEnvironmentId !== null) assertString(value.activeEnvironmentId, 'settings.activeEnvironmentId')
   assertInteger(value.requestTimeoutMs, 'settings.requestTimeoutMs', 1_000, 300_000)
   assertInteger(value.historyLimit, 'settings.historyLimit', 0, 10_000)

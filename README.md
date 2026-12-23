@@ -84,7 +84,7 @@ Optional CLI flags for `perseid mcp`:
 
 ### Secret handling
 
-Variables marked `secret` in Perseid are encrypted with native **Windows DPAPI** (`CryptProtectData`) — or Electron `safeStorage` in legacy dev builds — and are never returned in plaintext over CLI or MCP. When the MCP server edits `workspace.json`, existing encrypted secret ciphertexts are preserved untouched. Supply runtime secret values via `PERSEID_VAR_<KEY>` environment variables or the per-call `variables` argument; all secret values are automatically redacted from responses, history, and run reports.
+Variables marked `secret` in Perseid are encrypted with native **Windows DPAPI** (`CryptProtectData`) and are never returned in plaintext over CLI or MCP. When the MCP server edits `workspace.json`, existing encrypted secret ciphertexts are preserved untouched. Supply runtime secret values via `PERSEID_VAR_<KEY>` environment variables or the per-call `variables` argument; all secret values are automatically redacted from responses, history, and run reports.
 
 ### Exposed MCP tools & resources
 
@@ -106,7 +106,7 @@ Variables marked `secret` in Perseid are encrypted with native **Windows DPAPI**
 | Headless CLI & MCP | Standalone zero-dependency Node.js bundle (`perseid-cli`) sharing the same workspace format |
 | Automated tests | Go `testing` (`desktop/app_test.go`) + Vitest for contracts, storage, secrets, HTTP, sequences, and MCP |
 
-The Go backend owns local storage, HTTP/WebSocket/SSE execution, script sandboxing, and DPAPI secret decryption; the WebView2 renderer communicates exclusively through typed Go bindings. (The legacy Electron shell in `src/main/` remains in-repo for compatibility and automated Electron tests.)
+The Go backend owns local storage, HTTP/WebSocket/SSE execution, script sandboxing, and DPAPI secret decryption; the WebView2 renderer communicates exclusively through typed Go bindings.
 
 ## Development
 
@@ -135,9 +135,9 @@ It listens at `http://127.0.0.1:8787` by default (`GET /api/health`, `GET/POST /
 
 | Command | Purpose |
 | --- | --- |
-| `npm run dev:wails` | Start the Go + Wails desktop app in development mode |
-| `npm run build:wails` | Type-check, build UI, and compile the Wails desktop binary into `desktop/build/bin/` |
-| `npm run dist:wails` | Build Windows portable `.exe`, NSIS installer, and `SHA256SUMS.txt` into `dist-wails/` |
+| `npm run dev` / `npm run dev:wails` | Start the Go + Wails desktop app in development mode |
+| `npm run build` / `npm run build:wails` | Type-check, build UI, and compile the Wails desktop binary into `desktop/build/bin/` |
+| `npm run dist` / `npm run dist:wails` | Build Windows portable `.exe`, NSIS installer, and `SHA256SUMS.txt` into `dist-wails/` |
 | `npm run test:go` | Run Go backend unit and HTTP/Vault/script tests (`desktop/`) |
 | `npm test` | Run TypeScript/Vitest unit and local integration tests |
 | `npm run typecheck` | Type-check all application and test TypeScript |
@@ -146,7 +146,6 @@ It listens at `http://127.0.0.1:8787` by default (`GET /api/health`, `GET/POST /
 | `npm run publish:cli` | Build and publish `perseid-cli` to npm |
 | `npm run mcp` | Start the standalone Perseid MCP stdio server in development |
 | `npm run test:server` | Start the local fixture API |
-| `npm run dev` | Start the legacy Electron shell in development mode |
 
 ## Project structure
 
@@ -177,7 +176,7 @@ src/
   mcp/                     Zero-dependency MCP JSON-RPC 2.0 stdio server, tools, and resources
   renderer/                React workspace (requests, sequences, reports, docs, streams, Vault)
   shared/                  Domain, IPC, storage, sequence, import, snippet, and report contracts
-  main/, preload/          Legacy Electron shell and preload bridge
+  main/                    Shared Node.js runtime engine used by perseid-cli, MCP server, and Vitest
 tests/
   support/                 Reusable local HTTP test server
   *.test.ts                Unit and integration tests

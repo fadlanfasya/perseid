@@ -6,13 +6,21 @@ import type {
   ExecuteRequestInput,
   ExecuteRequestResult,
   ExecuteSequenceInput,
+  GitActionResult,
+  GitCommitInput,
+  GitSyncStatus,
+  GitSyncStatusInput,
   ImportOpenApiResult,
   McpServerInfoSnapshot,
   McpServerTestResult,
   OpenApiExportInput,
+  OpenTerminalResult,
   PerseidBridge,
   PickFileInput,
+  PickedDataFileResult,
   PickedFileResult,
+  PickedTextFileResult,
+  PickTextFileInput,
   PickWorkspaceFolderResult,
   RealtimeConnectInput,
   RealtimeSendInput,
@@ -213,6 +221,9 @@ export function installWailsBridge(): void {
     testMcpServer: () => callJson<McpServerTestResult>('TestMcpServer'),
     pickFile: (input?: PickFileInput) =>
       callJson<PickedFileResult>('PickFile', JSON.stringify(input ?? {})),
+    pickDataFile: () => callJson<PickedDataFileResult>('PickDataFile'),
+    pickTextFile: (input?: PickTextFileInput) =>
+      callJson<PickedTextFileResult>('PickTextFile', JSON.stringify(input ?? {})),
     encodeFile: (input: EncodeFileInput) =>
       callJson<EncodeFileResult>('EncodeFile', JSON.stringify(input)),
     getWorkspaceStorage: () => callJson<WorkspaceStorageInfo>('GetWorkspaceStorage'),
@@ -220,6 +231,13 @@ export function installWailsBridge(): void {
     switchWorkspaceStorage: (input: SwitchWorkspaceStorageInput) =>
       callJson<WorkspaceReloadResult>('SwitchWorkspaceStorage', JSON.stringify(input)),
     reloadWorkspaceStorage: () => callJson<WorkspaceReloadResult>('ReloadWorkspaceStorage'),
+    getGitSyncStatus: (input?: GitSyncStatusInput) =>
+      callJson<GitSyncStatus>('GetGitSyncStatus', JSON.stringify(input ?? {})),
+    gitPull: () => callJson<GitActionResult>('GitPull'),
+    gitCommit: (input: GitCommitInput) =>
+      callJson<GitActionResult>('GitCommit', JSON.stringify(input)),
+    gitPush: () => callJson<GitActionResult>('GitPush'),
+    openGitTerminal: () => callJson<OpenTerminalResult>('OpenGitTerminal'),
     getVaultStatus: () => callJson<VaultStatus>('GetVaultStatus'),
     setupVaultPassphrase: (input: { currentPassphrase?: string; newPassphrase: string | null }) =>
       callJson<VaultUnlockResult>('SetupVaultPassphrase', JSON.stringify(input)),

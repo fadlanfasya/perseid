@@ -58,7 +58,7 @@ export function RealtimeView() {
 
   async function handleConnect() {
     if (!window.perseid?.realtimeConnect) {
-      setError('Realtime bridge is unavailable. Restart Electron dev server to enable streams.')
+      setError('Realtime bridge is unavailable. Restart Perseid to enable streams.')
       return
     }
     setError(null)

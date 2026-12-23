@@ -108,6 +108,50 @@ describe('WorkspaceStore', () => {
     await expect(store.save({})).rejects.toThrow('Invalid workspace')
   })
 
+  it('normalizes omitted empty auth/body fields written by Go Wails builds', async () => {
+    const filePath = join(directory, 'workspace.json')
+    const store = new WorkspaceStore(filePath, cipher)
+    const rawFromGo = {
+      version: 1,
+      data: {
+        settings: {
+          activeEnvironmentId: null,
+          requestTimeoutMs: 30000,
+          historyLimit: 100,
+          reportRetention: 50
+        },
+        collections: [{
+          id: 'col-1',
+          name: 'API',
+          folders: [{
+            id: 'f-1',
+            name: 'Auth',
+            folders: [],
+            requests: [{
+              id: 'r-1',
+              name: 'ApiKey Req',
+              method: 'GET',
+              url: 'https://example.test',
+              query: [],
+              headers: [],
+              auth: { type: 'apiKey', key: 'X-Api-Key', placement: 'header' },
+              body: { type: 'raw', format: 'json' },
+              timeoutMs: 30000
+            }]
+          }],
+          requests: []
+        }],
+        environments: [],
+        sequences: []
+      }
+    }
+    await writeFile(filePath, JSON.stringify(rawFromGo), 'utf8')
+    const loaded = await store.load()
+    const req = loaded.collections[0].folders[0].requests[0]
+    expect(req.auth).toEqual({ type: 'apiKey', key: 'X-Api-Key', placement: 'header', valueSecretId: '' })
+    expect(req.body).toEqual({ type: 'raw', format: 'json', content: '' })
+  })
+
   it('resolves active environment values only in the main process', async () => {
     const store = new WorkspaceStore(join(directory, 'workspace.json'), cipher)
     const workspace = createEmptyWorkspace()

@@ -42,8 +42,16 @@ function highlight(value: string, environment?: Environment) {
   return parts
 }
 
-export function HighlightedCode({ value, className = '' }: { value: string; className?: string }) {
-  return <pre className={`highlighted-code ${className}`}>{highlight(value)}</pre>
+export function HighlightedCode({
+  value,
+  className = '',
+  environment
+}: {
+  value: string
+  className?: string
+  environment?: Environment
+}) {
+  return <pre className={`highlighted-code ${className}`}>{highlight(value, environment)}</pre>
 }
 
 export function HighlightedTextarea({

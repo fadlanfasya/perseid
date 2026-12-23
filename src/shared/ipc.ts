@@ -2,44 +2,6 @@ import type { Collection, CookieEntry, Environment, FileEncodingMode, HistoryEnt
 import type { WorkspaceData } from './storage'
 import type { RunReport, SequenceDefinition, StepInputPrompt } from './testing'
 
-export const IPC_CHANNELS = {
-  getAppInfo: 'app:get-info',
-  getWorkspace: 'workspace:get',
-  saveWorkspace: 'workspace:save',
-  executeRequest: 'request:execute',
-  cancelRequest: 'request:cancel',
-  getHistory: 'history:get',
-  clearHistory: 'history:clear',
-  getCookies: 'cookies:get',
-  clearCookies: 'cookies:clear',
-  executeSequence: 'sequence:execute',
-  sequencePrompt: 'sequence:prompt',
-  submitSequencePrompt: 'sequence:prompt-submit',
-  sequenceProgress: 'sequence:progress',
-  realtimeConnect: 'realtime:connect',
-  realtimeSend: 'realtime:send',
-  realtimeDisconnect: 'realtime:disconnect',
-  realtimeEvent: 'realtime:event',
-  getRunReports: 'reports:get',
-  clearRunReports: 'reports:clear',
-  importOpenApi: 'openapi:import',
-  exportOpenApi: 'openapi:export',
-  getMcpInfo: 'mcp:get-info',
-  testMcpServer: 'mcp:test',
-  pickFile: 'dialog:pick-file',
-  encodeFile: 'file:encode',
-  getWorkspaceStorage: 'workspace:storage-info',
-  pickWorkspaceFolder: 'workspace:pick-folder',
-  switchWorkspaceStorage: 'workspace:switch-storage',
-  reloadWorkspaceStorage: 'workspace:reload-storage',
-  getVaultStatus: 'vault:status',
-  setupVaultPassphrase: 'vault:setup',
-  unlockVault: 'vault:unlock',
-  lockVault: 'vault:lock',
-  getVaultSecrets: 'vault:secrets',
-  revealSecret: 'vault:reveal'
-} as const
-
 export interface McpToolSummary {
   name: string
   title: string
@@ -135,6 +97,7 @@ export interface ExecuteSequenceInput {
   runId: string
   sequenceId: string
   dataRows?: Array<Record<string, string>>
+  dataFilePath?: string
 }
 
 export interface SequencePromptRequest {
@@ -171,6 +134,35 @@ export interface PickedFileResult {
   sizeBytes?: number
   base64Preview?: string
   base64Length?: number
+  error?: string
+}
+
+export interface PickedDataFileResult {
+  cancelled: boolean
+  filePath?: string
+  fileName?: string
+  sizeBytes?: number
+  format?: 'csv' | 'json'
+  columns?: string[]
+  rowCount?: number
+  inlineText?: string
+  preview?: string
+  error?: string
+}
+
+export interface PickTextFileInput {
+  title?: string
+  filterLabel?: string
+  filterGlob?: string
+  maxBytes?: number
+}
+
+export interface PickedTextFileResult {
+  cancelled: boolean
+  filePath?: string
+  fileName?: string
+  sizeBytes?: number
+  content?: string
   error?: string
 }
 
@@ -219,6 +211,57 @@ export interface SwitchWorkspaceStorageInput {
 export interface WorkspaceReloadResult {
   storage: WorkspaceStorageInfo
   workspace: WorkspaceData
+}
+
+export interface GitFileChange {
+  path: string
+  status: string
+  label: string
+  staged: boolean
+}
+
+export interface GitSyncStatus {
+  isFolderMode: boolean
+  isGitRepo: boolean
+  gitAvailable: boolean
+  folderPath?: string
+  repoRoot?: string
+  branch?: string
+  upstream?: string
+  hasRemote: boolean
+  ahead: number
+  behind: number
+  hasConflicts: boolean
+  changes: GitFileChange[]
+  otherRepoChangesCount: number
+  lastCommitHash?: string
+  lastCommitSubject?: string
+  error?: string
+}
+
+export interface GitSyncStatusInput {
+  fetch?: boolean
+}
+
+export interface GitCommitInput {
+  message: string
+  push?: boolean
+  paths?: string[]
+}
+
+export interface GitActionResult {
+  ok: boolean
+  summary?: string
+  output?: string
+  error?: string
+  commitHash?: string
+  reloaded?: WorkspaceReloadResult
+  status: GitSyncStatus
+}
+
+export interface OpenTerminalResult {
+  ok: boolean
+  error?: string
 }
 
 export interface VaultStatus {
@@ -340,11 +383,18 @@ export interface PerseidBridge {
   getMcpInfo(): Promise<McpServerInfoSnapshot>
   testMcpServer(): Promise<McpServerTestResult>
   pickFile(input?: PickFileInput): Promise<PickedFileResult>
+  pickDataFile?(): Promise<PickedDataFileResult>
+  pickTextFile?(input?: PickTextFileInput): Promise<PickedTextFileResult>
   encodeFile(input: EncodeFileInput): Promise<EncodeFileResult>
   getWorkspaceStorage(): Promise<WorkspaceStorageInfo>
   pickWorkspaceFolder(): Promise<PickWorkspaceFolderResult>
   switchWorkspaceStorage(input: SwitchWorkspaceStorageInput): Promise<WorkspaceReloadResult>
   reloadWorkspaceStorage(): Promise<WorkspaceReloadResult>
+  getGitSyncStatus(input?: GitSyncStatusInput): Promise<GitSyncStatus>
+  gitPull(): Promise<GitActionResult>
+  gitCommit(input: GitCommitInput): Promise<GitActionResult>
+  gitPush(): Promise<GitActionResult>
+  openGitTerminal(): Promise<OpenTerminalResult>
   getVaultStatus(): Promise<VaultStatus>
   setupVaultPassphrase(input: { currentPassphrase?: string; newPassphrase: string | null }): Promise<VaultUnlockResult>
   unlockVault(input: { passphrase?: string }): Promise<VaultUnlockResult>

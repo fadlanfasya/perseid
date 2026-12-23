@@ -378,6 +378,11 @@ func ExecuteSequenceRun(
 				iterStatus = "cancelled"
 				overallStatus = "cancelled"
 				halted = true
+				emitProgress(SequenceStepProgressEvent{
+					RunID: runID, SequenceID: seq.ID, StepID: step.ID, StepIndex: stepIdx,
+					TotalSteps: totalSteps, Phase: "cancelled", IterationIndex: iterIdxPtr, TotalIterations: totalIters,
+					Error: sr.Error,
+				})
 				continue
 			}
 
@@ -449,9 +454,29 @@ func ExecuteSequenceRun(
 					IterationIndex: iterIdxPtr, TotalIterations: totalIters,
 				})
 				if !sleepWithCtx(ctx, step.DelayMs) {
+					cancelErr := "Cancelled during step delay."
+					sr := StepReport{
+						StepID:         step.ID,
+						RequestID:      step.RequestID,
+						RequestName:    reqDef.Name,
+						RequestMethod:  reqDef.Method,
+						RequestURL:     reqDef.URL,
+						Status:         "cancelled",
+						DelayedMs:      step.DelayMs,
+						IterationIndex: iterIdxPtr,
+						Extractions:    []ExtractionResult{},
+						Assertions:     []AssertionResult{},
+						Error:          cancelErr,
+					}
+					iterSteps = append(iterSteps, sr)
 					iterStatus = "cancelled"
 					overallStatus = "cancelled"
 					halted = true
+					emitProgress(SequenceStepProgressEvent{
+						RunID: runID, SequenceID: seq.ID, StepID: step.ID, StepIndex: stepIdx,
+						TotalSteps: totalSteps, Phase: "cancelled", IterationIndex: iterIdxPtr, TotalIterations: totalIters,
+						Error: cancelErr,
+					})
 					continue
 				}
 			}
@@ -491,6 +516,11 @@ func ExecuteSequenceRun(
 					iterStatus = "cancelled"
 					overallStatus = "cancelled"
 					halted = true
+					emitProgress(SequenceStepProgressEvent{
+						RunID: runID, SequenceID: seq.ID, StepID: step.ID, StepIndex: stepIdx,
+						TotalSteps: totalSteps, Phase: "cancelled", IterationIndex: iterIdxPtr, TotalIterations: totalIters,
+						Error: sr.Error,
+					})
 					continue
 				}
 				overrides := []bodyFieldOverride{}
@@ -544,8 +574,8 @@ func ExecuteSequenceRun(
 			stepStart := time.Now()
 			stepStartedISO := stepStart.UTC().Format(time.RFC3339)
 			var lastRes HttpExecutionResult
-			var lastExtractions []ExtractionResult
-			var lastAssertions []AssertionResult
+			lastExtractions := []ExtractionResult{}
+			lastAssertions := []AssertionResult{}
 			var stepErr string
 			stepPassed := false
 			attemptsMade := 0
@@ -711,6 +741,22 @@ func ExecuteSequenceRun(
 			}
 
 			respCopy := lastRes.Response
+			// For large data-driven batches (> 200 rows), keep full response headers/body
+			// for the first 100 rows and for any failed/cancelled step so reports stay compact.
+			if totalIters > 200 && iterIdx >= 100 && status == "passed" {
+				respCopy.Headers = map[string]string{}
+				respCopy.BodyPreview = ""
+				respCopy.BodyDataURL = ""
+			}
+			if respCopy.Headers == nil {
+				respCopy.Headers = map[string]string{}
+			}
+			if lastExtractions == nil {
+				lastExtractions = []ExtractionResult{}
+			}
+			if lastAssertions == nil {
+				lastAssertions = []AssertionResult{}
+			}
 			sr := StepReport{
 				StepID:         step.ID,
 				RequestID:      step.RequestID,
@@ -731,10 +777,11 @@ func ExecuteSequenceRun(
 			iterSteps = append(iterSteps, sr)
 
 			if cb.OnHistory != nil {
+				histResp := lastRes.Response
 				cb.OnHistory(HistoryEntry{
 					ID:        fmt.Sprintf("%s-%d-%d", runID, iterIdx, stepIdx),
 					Request:   effReq,
-					Response:  &respCopy,
+					Response:  &histResp,
 					StartedAt: stepStartedISO,
 				}, allSecrets)
 			}
@@ -749,13 +796,18 @@ func ExecuteSequenceRun(
 
 		allSteps = append(allSteps, iterSteps...)
 		if hasDataRows {
-			iterReports = append(iterReports, RunIterationReport{
+			iterReport := RunIterationReport{
 				Index:      iterIdx,
-				Data:       row,
+				Data:       map[string]string{},
 				Status:     iterStatus,
 				DurationMs: time.Since(iterStart).Milliseconds(),
-				Steps:      iterSteps,
-			})
+				Steps:      []StepReport{},
+			}
+			if totalIters <= 200 || iterIdx < 100 || iterStatus != "passed" {
+				iterReport.Data = row
+				iterReport.Steps = iterSteps
+			}
+			iterReports = append(iterReports, iterReport)
 		}
 		if overallStatus == "cancelled" {
 			break

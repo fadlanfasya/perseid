@@ -5,8 +5,11 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestDPAPISecretRoundTripAndRedaction(t *testing.T) {
@@ -241,5 +244,164 @@ func TestVaultLockUnlockAndPassphrase(t *testing.T) {
 	good := vm.Unlock("123456", 2)
 	if !good.OK || !vm.IsUnlocked() {
 		t.Fatalf("expected valid passphrase to unlock: %+v", good)
+	}
+}
+
+func TestAuthAndBodyWireSerialization(t *testing.T) {
+	authRaw, err := json.Marshal(AuthConfig{Type: "apiKey", Key: "X-Api-Key", Placement: "header", ValueSecretID: ""})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(authRaw), `"valueSecretId":""`) {
+		t.Fatalf("expected explicit empty valueSecretId in JSON, got %s", string(authRaw))
+	}
+
+	bodyRaw, err := json.Marshal(RequestBody{Type: "raw", Format: "json", Content: ""})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(bodyRaw), `"content":""`) {
+		t.Fatalf("expected explicit empty content in JSON, got %s", string(bodyRaw))
+	}
+}
+
+func TestParseAndLoadSequenceDataFiles(t *testing.T) {
+	// CSV with UTF-8 BOM, CRLF, and quoted commas
+	csvInput := "\xEF\xBB\xBFcaseId,customerName,notes\r\nTC-1,\"Andi, Pratama\",\"First row\"\r\nTC-2,Budi,Second row\r\n"
+	parsed, err := parseSequenceDataBytes([]byte(csvInput))
+	if err != nil {
+		t.Fatalf("parseSequenceDataBytes CSV failed: %v", err)
+	}
+	if parsed.Format != "csv" || len(parsed.Columns) != 3 || len(parsed.Rows) != 2 {
+		t.Fatalf("unexpected CSV result: %+v", parsed)
+	}
+	if parsed.Rows[0]["customerName"] != "Andi, Pratama" || parsed.Rows[1]["caseId"] != "TC-2" {
+		t.Fatalf("unexpected CSV rows: %+v", parsed.Rows)
+	}
+
+	// JSON array input
+	jsonInput := `[{"email":"a@test.com","quantity":3,"active":true}]`
+	parsedJSON, err := parseSequenceDataBytes([]byte(jsonInput))
+	if err != nil {
+		t.Fatalf("parseSequenceDataBytes JSON failed: %v", err)
+	}
+	if parsedJSON.Format != "json" || len(parsedJSON.Rows) != 1 || parsedJSON.Rows[0]["quantity"] != "3" || parsedJSON.Rows[0]["active"] != "true" {
+		t.Fatalf("unexpected JSON result: %+v", parsedJSON)
+	}
+
+	// File-backed loader + preview
+	tmpFile := filepath.Join(t.TempDir(), "cases.csv")
+	if err := os.WriteFile(tmpFile, []byte(csvInput), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	loaded, raw, size, err := loadSequenceDataFile(tmpFile)
+	if err != nil {
+		t.Fatalf("loadSequenceDataFile failed: %v", err)
+	}
+	if loaded.Format != "csv" || len(loaded.Rows) != 2 || size != int64(len(csvInput)) {
+		t.Fatalf("unexpected loaded file: rows=%d size=%d", len(loaded.Rows), size)
+	}
+	preview := buildTextPreview(raw, 2, 1024)
+	if !strings.HasPrefix(preview, "caseId,customerName,notes\nTC-1") {
+		t.Fatalf("unexpected preview: %q", preview)
+	}
+}
+
+func TestCancelledSequenceProducesValidReportJSON(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/slow" {
+			select {
+			case <-r.Context().Done():
+				return
+			case <-time.After(3 * time.Second):
+				w.WriteHeader(200)
+			}
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{"ok": true})
+	}))
+	defer srv.Close()
+
+	cols := []Collection{{
+		ID:   "c1",
+		Name: "Cancel Test",
+		Requests: []RequestDefinition{
+			{ID: "r1", Name: "Fast", Method: "GET", URL: "{{base}}/fast", Auth: AuthConfig{Type: "none"}, Body: RequestBody{Type: "none"}, TimeoutMs: 5000},
+			{ID: "r2", Name: "Slow", Method: "GET", URL: "{{base}}/slow", Auth: AuthConfig{Type: "none"}, Body: RequestBody{Type: "none"}, TimeoutMs: 5000},
+			{ID: "r3", Name: "After", Method: "GET", URL: "{{base}}/fast", Auth: AuthConfig{Type: "none"}, Body: RequestBody{Type: "none"}, TimeoutMs: 5000},
+		},
+	}}
+	seq := SequenceDefinition{
+		ID:   "seq-cancel",
+		Name: "Mid-Run Cancel Flow",
+		Steps: []SequenceStep{
+			{ID: "s1", RequestID: "r1", Extractions: []Extraction{}, Assertions: []Assertion{{ID: "a1", Source: "status", Operator: "equals", Expected: 200}}},
+			{ID: "s2", RequestID: "r2", Extractions: []Extraction{}, Assertions: []Assertion{{ID: "a2", Source: "status", Operator: "equals", Expected: 200}}},
+			{ID: "s3", RequestID: "r3", Extractions: []Extraction{}, Assertions: []Assertion{}},
+		},
+	}
+
+	rt := RuntimeEnvironment{
+		Variables:   map[string]string{"base": srv.URL},
+		SecretsByID: map[string]string{},
+		SecretKeys:  map[string]bool{},
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	report, _ := ExecuteSequenceRun(ctx, "run-cancel", seq, cols, rt, NewCookieJar(), nil, SequenceCallbacks{
+		OnProgress: func(ev SequenceStepProgressEvent) {
+			if ev.StepID == "s2" && ev.Phase == "running" {
+				go func() {
+					time.Sleep(30 * time.Millisecond)
+					cancel()
+				}()
+			}
+		},
+	})
+
+	if report.Status != "cancelled" {
+		t.Fatalf("expected cancelled status, got %q", report.Status)
+	}
+	if len(report.Steps) != 3 {
+		t.Fatalf("expected 3 step reports, got %d", len(report.Steps))
+	}
+
+	encoded, err := json.Marshal(report)
+	if err != nil {
+		t.Fatalf("failed to marshal cancelled report: %v", err)
+	}
+	jsonStr := string(encoded)
+	if strings.Contains(jsonStr, `"assertions":null`) || strings.Contains(jsonStr, `"extractions":null`) || strings.Contains(jsonStr, `"steps":null`) {
+		t.Fatalf("cancelled report JSON must not contain null arrays: %s", jsonStr)
+	}
+
+	// Also verify cancelling during step delay records a valid cancelled step report
+	seqDelay := SequenceDefinition{
+		ID:   "seq-delay-cancel",
+		Name: "Delay Cancel Flow",
+		Steps: []SequenceStep{
+			{ID: "d1", RequestID: "r1", DelayMs: 2000, Extractions: []Extraction{}, Assertions: []Assertion{}},
+		},
+	}
+	ctxDelay, cancelDelay := context.WithCancel(context.Background())
+	defer cancelDelay()
+	delayReport, _ := ExecuteSequenceRun(ctxDelay, "run-delay-cancel", seqDelay, cols, rt, NewCookieJar(), nil, SequenceCallbacks{
+		OnProgress: func(ev SequenceStepProgressEvent) {
+			if ev.StepID == "d1" && ev.Phase == "waiting" {
+				go func() {
+					time.Sleep(25 * time.Millisecond)
+					cancelDelay()
+				}()
+			}
+		},
+	})
+	if delayReport.Status != "cancelled" || len(delayReport.Steps) != 1 || delayReport.Steps[0].Status != "cancelled" {
+		t.Fatalf("expected cancelled delay step report, got %+v", delayReport)
+	}
+	delayJSON, _ := json.Marshal(delayReport)
+	if strings.Contains(string(delayJSON), `"assertions":null`) || strings.Contains(string(delayJSON), `"extractions":null`) {
+		t.Fatalf("cancelled delay report JSON must not contain null arrays: %s", string(delayJSON))
 	}
 }

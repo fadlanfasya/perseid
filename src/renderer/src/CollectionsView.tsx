@@ -659,6 +659,31 @@ function ImportCollectionPanel({ defaultTimeoutMs, onImport, onClose }: ImportCo
     }
   }
 
+  async function handleChooseCollectionFile() {
+    if (window.perseid?.pickTextFile) {
+      setFileError(null)
+      try {
+        const result = await window.perseid.pickTextFile({
+          title: 'Choose collection file',
+          filterLabel: 'JSON & YAML Files (*.json;*.yaml;*.yml)',
+          filterGlob: '*.json;*.yaml;*.yml',
+          maxBytes: 10 * 1024 * 1024
+        })
+        if (result.cancelled) return
+        if (result.error) {
+          setFileError(result.error)
+          return
+        }
+        setRawContent(result.content ?? '')
+        setFileName(result.fileName ?? result.filePath ?? null)
+      } catch {
+        setFileError('Unable to read the selected file.')
+      }
+      return
+    }
+    fileInputRef.current?.click()
+  }
+
   function handleDrop(event: DragEvent<HTMLDivElement>) {
     event.preventDefault()
     setDragging(false)
@@ -719,7 +744,7 @@ function ImportCollectionPanel({ defaultTimeoutMs, onImport, onClose }: ImportCo
           <p>{fileName ? 'You can edit the source below or choose another file.' : 'Or browse your computer to import a saved spec or Postman export.'}</p>
         </div>
         <div className="button-row">
-          <button type="button" className="button button-secondary" onClick={() => fileInputRef.current?.click()}>
+          <button type="button" className="button button-secondary" onClick={() => { void handleChooseCollectionFile() }}>
             Choose file
           </button>
           {(fileName || rawContent) && (

@@ -249,7 +249,36 @@ function isSafeImageDataUrl(value?: string): value is string {
   return typeof value === 'string' && /^data:image\/[a-z0-9.+-]+;base64,/i.test(value)
 }
 
-export function exportReportAsMarkdown(report: RunReport): string {
+function normalizeReport(report: RunReport): RunReport {
+  return {
+    ...report,
+    durationMs: report.durationMs ?? 0,
+    steps: (report.steps ?? []).map((step) => ({
+      ...step,
+      durationMs: step.durationMs ?? 0,
+      assertions: step.assertions ?? [],
+      extractions: step.extractions ?? []
+    })),
+    ...(report.iterations
+      ? {
+          iterations: report.iterations.map((iter) => ({
+            ...iter,
+            data: iter.data ?? {},
+            durationMs: iter.durationMs ?? 0,
+            steps: (iter.steps ?? []).map((step) => ({
+              ...step,
+              durationMs: step.durationMs ?? 0,
+              assertions: step.assertions ?? [],
+              extractions: step.extractions ?? []
+            }))
+          }))
+        }
+      : {})
+  }
+}
+
+export function exportReportAsMarkdown(rawReport: RunReport): string {
+  const report = normalizeReport(rawReport)
   const stats = computeReportStats(report)
   const assertionSummary =
     stats.totalAssertions > 0
@@ -300,12 +329,14 @@ export function exportReportAsMarkdown(report: RunReport): string {
       '| --- | --- | ---: | ---: | --- |'
     )
     for (const iter of report.iterations) {
-      const iterPassed = iter.steps.filter((s) => s.status === 'passed').length
-      const dataSummary = Object.entries(iter.data)
+      const iterSteps = iter.steps ?? []
+      const iterData = iter.data ?? {}
+      const iterPassed = iterSteps.filter((s) => s.status === 'passed').length
+      const dataSummary = Object.entries(iterData)
         .map(([k, v]) => `\`${escapeMarkdownCell(k)}=${escapeMarkdownCell(v)}\``)
         .join(', ') || '—'
       lines.push(
-        `| Row #${iter.index + 1} | ${iter.status.toUpperCase()} | ${iterPassed}/${iter.steps.length} | ${formatDuration(iter.durationMs)} | ${dataSummary} |`
+        `| Row #${iter.index + 1} | ${iter.status.toUpperCase()} | ${iterPassed}/${iterSteps.length} | ${formatDuration(iter.durationMs)} | ${dataSummary} |`
       )
     }
     lines.push('')
@@ -770,7 +801,8 @@ function buildStepDetailPane(report: RunReport, step: StepReport, index: number,
   </article>`
 }
 
-export function exportReportAsHtml(report: RunReport): string {
+export function exportReportAsHtml(rawReport: RunReport): string {
+  const report = normalizeReport(rawReport)
   const stats = computeReportStats(report)
   const firstFailedIndex = report.steps.findIndex((s) => s.status === 'failed')
   const defaultSelectedIndex = firstFailedIndex >= 0 ? firstFailedIndex : 0
@@ -843,14 +875,16 @@ export function exportReportAsHtml(report: RunReport): string {
               <tbody>
                 ${report.iterations
                   .map((iter) => {
-                    const passed = iter.steps.filter((s) => s.status === 'passed').length
-                    const chips = Object.entries(iter.data)
+                    const iterSteps = iter.steps ?? []
+                    const iterData = iter.data ?? {}
+                    const passed = iterSteps.filter((s) => s.status === 'passed').length
+                    const chips = Object.entries(iterData)
                       .map(([k, v]) => `<span class="kv-chip"><code>${escapeHtml(k)}</code><span>=</span><code>${escapeHtml(v)}</code></span>`)
                       .join('')
                     return `<tr>
                       <td><strong>Row #${iter.index + 1}</strong></td>
                       <td><span class="badge status-${escapeHtml(iter.status)}">${escapeHtml(iter.status.toUpperCase())}</span></td>
-                      <td class="mono">${passed} / ${iter.steps.length}</td>
+                      <td class="mono">${passed} / ${iterSteps.length}</td>
                       <td class="mono">${escapeHtml(formatDuration(iter.durationMs))}</td>
                       <td><div class="kv-chips">${chips || '—'}</div></td>
                     </tr>`
@@ -2096,7 +2130,8 @@ export function exportReportAsHtml(report: RunReport): string {
 </html>`
 }
 
-export function exportReportAsJunitXml(report: RunReport): string {
+export function exportReportAsJunitXml(rawReport: RunReport): string {
+  const report = normalizeReport(rawReport)
   const failures = report.steps.filter((s) => s.status === 'failed').length
   const skipped = report.steps.filter((s) => s.status === 'skipped' || s.status === 'cancelled').length
   const totalSec = (report.durationMs / 1000).toFixed(3)

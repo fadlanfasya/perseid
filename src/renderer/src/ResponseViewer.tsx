@@ -19,7 +19,8 @@ function formatBody(body: string): string {
   }
 }
 
-function getHeaderCaseInsensitive(headers: Record<string, string>, name: string): string {
+function getHeaderCaseInsensitive(headers: Record<string, string> | null | undefined, name: string): string {
+  if (!headers) return ''
   const lower = name.toLowerCase()
   for (const [key, value] of Object.entries(headers)) {
     if (key.toLowerCase() === lower) return value
@@ -188,6 +189,8 @@ export function ResponseViewer({ response, previousResponse, scriptResult, onIns
     )
   }
 
+  const safeHeaders = response.headers ?? {}
+  const headerEntries = Object.entries(safeHeaders)
   const successful = response.status !== undefined && response.status >= 200 && response.status < 400
   const tabOrder: ResponseTabId[] = [
     'body',
@@ -305,7 +308,7 @@ export function ResponseViewer({ response, previousResponse, scriptResult, onIns
             className={activeTab === 'headers' ? 'active' : ''}
             onClick={() => setTab('headers')}
           >
-            Headers <span className="tab-count">{Object.keys(response.headers).length}</span>
+            Headers <span className="tab-count">{headerEntries.length}</span>
           </button>
           {hasScripts && (
             <button
@@ -457,9 +460,9 @@ export function ResponseViewer({ response, previousResponse, scriptResult, onIns
           </div>
         ) : (
           <div className="response-headers">
-            {Object.entries(response.headers).length === 0 ? (
+            {headerEntries.length === 0 ? (
               <div className="response-blank">No response headers.</div>
-            ) : Object.entries(response.headers).map(([key, value]) => (
+            ) : headerEntries.map(([key, value]) => (
               <div className="response-header-row" key={key}>
                 <code>{key}</code>
                 <span>{value}</span>

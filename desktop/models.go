@@ -1,5 +1,7 @@
 package main
 
+import "encoding/json"
+
 // Domain, storage, testing, and IPC data contracts mirroring src/shared/*.ts 1:1.
 
 type KeyValue struct {
@@ -17,6 +19,47 @@ type MultipartField struct {
 	FilePath string `json:"filePath,omitempty" yaml:"filePath,omitempty"`
 	Encoding string `json:"encoding,omitempty" yaml:"encoding,omitempty"` // "file" | "base64" | "dataUrl"
 	Enabled  bool   `json:"enabled" yaml:"enabled"`
+}
+
+func (f MultipartField) toWire() any {
+	if f.Type == "file" {
+		return struct {
+			Type     string `json:"type" yaml:"type"`
+			ID       string `json:"id" yaml:"id"`
+			Key      string `json:"key" yaml:"key"`
+			FilePath string `json:"filePath" yaml:"filePath"`
+			Encoding string `json:"encoding,omitempty" yaml:"encoding,omitempty"`
+			Enabled  bool   `json:"enabled" yaml:"enabled"`
+		}{
+			Type:     "file",
+			ID:       f.ID,
+			Key:      f.Key,
+			FilePath: f.FilePath,
+			Encoding: f.Encoding,
+			Enabled:  f.Enabled,
+		}
+	}
+	return struct {
+		Type    string `json:"type,omitempty" yaml:"type,omitempty"`
+		ID      string `json:"id" yaml:"id"`
+		Key     string `json:"key" yaml:"key"`
+		Value   string `json:"value" yaml:"value"`
+		Enabled bool   `json:"enabled" yaml:"enabled"`
+	}{
+		Type:    f.Type,
+		ID:      f.ID,
+		Key:     f.Key,
+		Value:   f.Value,
+		Enabled: f.Enabled,
+	}
+}
+
+func (f MultipartField) MarshalJSON() ([]byte, error) {
+	return json.Marshal(f.toWire())
+}
+
+func (f MultipartField) MarshalYAML() (any, error) {
+	return f.toWire(), nil
 }
 
 type RequestFileBinding struct {
@@ -37,6 +80,61 @@ type RequestBody struct {
 	Fields    []MultipartField `json:"fields,omitempty" yaml:"fields,omitempty"`
 }
 
+func (b RequestBody) toWire() any {
+	switch b.Type {
+	case "raw":
+		format := b.Format
+		if format == "" {
+			format = "json"
+		}
+		return struct {
+			Type    string `json:"type" yaml:"type"`
+			Format  string `json:"format" yaml:"format"`
+			Content string `json:"content" yaml:"content"`
+		}{Type: "raw", Format: format, Content: b.Content}
+	case "graphql":
+		return struct {
+			Type      string `json:"type" yaml:"type"`
+			Query     string `json:"query" yaml:"query"`
+			Variables string `json:"variables" yaml:"variables"`
+		}{Type: "graphql", Query: b.Query, Variables: b.Variables}
+	case "urlencoded":
+		fields := make([]KeyValue, 0, len(b.Fields))
+		for _, f := range b.Fields {
+			fields = append(fields, KeyValue{ID: f.ID, Key: f.Key, Value: f.Value, Enabled: f.Enabled})
+		}
+		return struct {
+			Type   string     `json:"type" yaml:"type"`
+			Fields []KeyValue `json:"fields" yaml:"fields"`
+		}{Type: "urlencoded", Fields: fields}
+	case "multipart":
+		fields := b.Fields
+		if fields == nil {
+			fields = []MultipartField{}
+		}
+		return struct {
+			Type   string           `json:"type" yaml:"type"`
+			Fields []MultipartField `json:"fields" yaml:"fields"`
+		}{Type: "multipart", Fields: fields}
+	default:
+		t := b.Type
+		if t == "" {
+			t = "none"
+		}
+		return struct {
+			Type string `json:"type" yaml:"type"`
+		}{Type: t}
+	}
+}
+
+func (b RequestBody) MarshalJSON() ([]byte, error) {
+	return json.Marshal(b.toWire())
+}
+
+func (b RequestBody) MarshalYAML() (any, error) {
+	return b.toWire(), nil
+}
+
 type AuthConfig struct {
 	Type             string `json:"type" yaml:"type"` // "none" | "inherit" | "basic" | "bearer" | "apiKey"
 	Username         string `json:"username,omitempty" yaml:"username,omitempty"`
@@ -45,6 +143,49 @@ type AuthConfig struct {
 	Key              string `json:"key,omitempty" yaml:"key,omitempty"`
 	Placement        string `json:"placement,omitempty" yaml:"placement,omitempty"` // "header" | "query"
 	ValueSecretID    string `json:"valueSecretId,omitempty" yaml:"valueSecretId,omitempty"`
+}
+
+func (a AuthConfig) toWire() any {
+	switch a.Type {
+	case "basic":
+		return struct {
+			Type             string `json:"type" yaml:"type"`
+			Username         string `json:"username" yaml:"username"`
+			PasswordSecretID string `json:"passwordSecretId" yaml:"passwordSecretId"`
+		}{Type: "basic", Username: a.Username, PasswordSecretID: a.PasswordSecretID}
+	case "bearer":
+		return struct {
+			Type          string `json:"type" yaml:"type"`
+			TokenSecretID string `json:"tokenSecretId" yaml:"tokenSecretId"`
+		}{Type: "bearer", TokenSecretID: a.TokenSecretID}
+	case "apiKey":
+		placement := a.Placement
+		if placement == "" {
+			placement = "header"
+		}
+		return struct {
+			Type          string `json:"type" yaml:"type"`
+			Key           string `json:"key" yaml:"key"`
+			Placement     string `json:"placement" yaml:"placement"`
+			ValueSecretID string `json:"valueSecretId" yaml:"valueSecretId"`
+		}{Type: "apiKey", Key: a.Key, Placement: placement, ValueSecretID: a.ValueSecretID}
+	default:
+		t := a.Type
+		if t == "" {
+			t = "none"
+		}
+		return struct {
+			Type string `json:"type" yaml:"type"`
+		}{Type: t}
+	}
+}
+
+func (a AuthConfig) MarshalJSON() ([]byte, error) {
+	return json.Marshal(a.toWire())
+}
+
+func (a AuthConfig) MarshalYAML() (any, error) {
+	return a.toWire(), nil
 }
 
 type RequestScripts struct {
@@ -316,9 +457,10 @@ type ExecuteRequestResult struct {
 }
 
 type ExecuteSequenceInput struct {
-	RunID      string              `json:"runId"`
-	SequenceID string              `json:"sequenceId"`
-	DataRows   []map[string]string `json:"dataRows,omitempty"`
+	RunID        string              `json:"runId"`
+	SequenceID   string              `json:"sequenceId"`
+	DataRows     []map[string]string `json:"dataRows,omitempty"`
+	DataFilePath string              `json:"dataFilePath,omitempty"`
 }
 
 type SequencePromptRequest struct {
@@ -397,6 +539,35 @@ type PickedFileResult struct {
 	Error         string `json:"error,omitempty"`
 }
 
+type PickedDataFileResult struct {
+	Cancelled  bool     `json:"cancelled"`
+	FilePath   string   `json:"filePath,omitempty"`
+	FileName   string   `json:"fileName,omitempty"`
+	SizeBytes  int64    `json:"sizeBytes,omitempty"`
+	Format     string   `json:"format,omitempty"`
+	Columns    []string `json:"columns,omitempty"`
+	RowCount   int      `json:"rowCount,omitempty"`
+	InlineText string   `json:"inlineText,omitempty"`
+	Preview    string   `json:"preview,omitempty"`
+	Error      string   `json:"error,omitempty"`
+}
+
+type PickTextFileInput struct {
+	Title       string `json:"title,omitempty"`
+	FilterLabel string `json:"filterLabel,omitempty"`
+	FilterGlob  string `json:"filterGlob,omitempty"`
+	MaxBytes    int64  `json:"maxBytes,omitempty"`
+}
+
+type PickedTextFileResult struct {
+	Cancelled bool   `json:"cancelled"`
+	FilePath  string `json:"filePath,omitempty"`
+	FileName  string `json:"fileName,omitempty"`
+	SizeBytes int64  `json:"sizeBytes,omitempty"`
+	Content   string `json:"content,omitempty"`
+	Error     string `json:"error,omitempty"`
+}
+
 type EncodeFileInput struct {
 	FilePath    string `json:"filePath"`
 	Format      string `json:"format"` // "base64" | "dataUrl"
@@ -442,6 +613,53 @@ type SwitchWorkspaceStorageInput struct {
 type WorkspaceReloadResult struct {
 	Storage   WorkspaceStorageInfo `json:"storage"`
 	Workspace WorkspaceData        `json:"workspace"`
+}
+
+type GitFileChange struct {
+	Path   string `json:"path"`
+	Status string `json:"status"` // "M" | "A" | "D" | "R" | "?" | "U"
+	Label  string `json:"label"`
+	Staged bool   `json:"staged"`
+}
+
+type GitSyncStatus struct {
+	IsFolderMode          bool            `json:"isFolderMode"`
+	IsGitRepo             bool            `json:"isGitRepo"`
+	GitAvailable          bool            `json:"gitAvailable"`
+	FolderPath            string          `json:"folderPath,omitempty"`
+	RepoRoot              string          `json:"repoRoot,omitempty"`
+	Branch                string          `json:"branch,omitempty"`
+	Upstream              string          `json:"upstream,omitempty"`
+	HasRemote             bool            `json:"hasRemote"`
+	Ahead                 int             `json:"ahead"`
+	Behind                int             `json:"behind"`
+	HasConflicts          bool            `json:"hasConflicts"`
+	Changes               []GitFileChange `json:"changes"`
+	OtherRepoChangesCount int             `json:"otherRepoChangesCount"`
+	LastCommitHash        string          `json:"lastCommitHash,omitempty"`
+	LastCommitSubject     string          `json:"lastCommitSubject,omitempty"`
+	Error                 string          `json:"error,omitempty"`
+}
+
+type GitCommitInput struct {
+	Message string   `json:"message"`
+	Push    bool     `json:"push,omitempty"`
+	Paths   []string `json:"paths,omitempty"`
+}
+
+type GitActionResult struct {
+	OK         bool                   `json:"ok"`
+	Summary    string                 `json:"summary,omitempty"`
+	Output     string                 `json:"output,omitempty"`
+	Error      string                 `json:"error,omitempty"`
+	CommitHash string                 `json:"commitHash,omitempty"`
+	Reloaded   *WorkspaceReloadResult `json:"reloaded,omitempty"`
+	Status     GitSyncStatus          `json:"status"`
+}
+
+type OpenTerminalResult struct {
+	OK    bool   `json:"ok"`
+	Error string `json:"error,omitempty"`
 }
 
 type McpToolSummary struct {

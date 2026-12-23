@@ -27,6 +27,7 @@ interface SettingsViewProps {
   onChange: (mutator: (settings: WorkspaceSettings) => void) => void
   onSwitchStorage?: (input: SwitchWorkspaceStorageInput) => Promise<void>
   onReloadStorage?: () => Promise<void>
+  onOpenGitSync?: () => void
 }
 
 const CLIENT_FORMAT_OPTIONS: { id: McpClientFormat; label: string; hint: string }[] = [
@@ -56,7 +57,8 @@ export function SettingsView({
   initialTab = 'general',
   onChange,
   onSwitchStorage,
-  onReloadStorage
+  onReloadStorage,
+  onOpenGitSync
 }: SettingsViewProps) {
   const [activeTab, setActiveTab] = useState<SettingsTab>(initialTab)
   const [cookies, setCookies] = useState<CookieEntry[]>([])
@@ -468,6 +470,28 @@ export function SettingsView({
               <div className="button-row">
                 {storageInfo?.mode === 'folder' && (
                   <>
+                    {onOpenGitSync && (
+                      <button
+                        type="button"
+                        className="button button-small"
+                        disabled={gitBusy}
+                        onClick={onOpenGitSync}
+                      >
+                        Git Sync (Pull / Push)
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      className="button button-small button-secondary"
+                      disabled={gitBusy}
+                      onClick={() => {
+                        void window.perseid?.openGitTerminal?.().then((res) => {
+                          if (res && !res.ok && res.error) setGitError(res.error)
+                        })
+                      }}
+                    >
+                      Open Terminal
+                    </button>
                     <button
                       type="button"
                       className="button button-small button-secondary"

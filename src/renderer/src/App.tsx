@@ -3,9 +3,11 @@ import type { Collection, Environment, FileEncodingMode, HistoryEntry, RequestDe
 import type {
   AppInfo,
   ExecuteRequestResult,
+  GitSyncStatus,
   SequencePromptRequest,
   SwitchWorkspaceStorageInput,
   VaultStatus,
+  WorkspaceReloadResult,
   WorkspaceStorageInfo
 } from '../../shared/ipc'
 import type { WorkspaceData } from '../../shared/storage'
@@ -14,6 +16,7 @@ import { CollectionsView } from './CollectionsView'
 import { CommandPalette } from './CommandPalette'
 import { DocsView } from './DocsView'
 import { EnvironmentsView } from './EnvironmentsView'
+import { GitSyncPopover } from './GitSyncPopover'
 import { HistoryView } from './HistoryView'
 import { RealtimeView } from './RealtimeView'
 import { ReportsView } from './ReportsView'
@@ -46,17 +49,6 @@ const navigation: { id: Section; label: string; detail: string; icon: ReactNode 
       <svg width="18" height="18" viewBox="0 0 18 18" fill="none" stroke="currentColor" strokeWidth="1.75" aria-hidden="true">
         <rect x="2.5" y="2.5" width="13" height="13" />
         <path d="M2.5 7.5h13M7.5 7.5v8" />
-      </svg>
-    )
-  },
-  {
-    id: 'vault',
-    label: 'Vault',
-    detail: 'Lockable secret vault',
-    icon: (
-      <svg width="18" height="18" viewBox="0 0 18 18" fill="none" stroke="currentColor" strokeWidth="1.75" aria-hidden="true">
-        <rect x="3.5" y="8" width="11" height="7.5" rx="1.5" />
-        <path d="M6 8V5.75a3 3 0 0 1 6 0V8" />
       </svg>
     )
   },
@@ -159,6 +151,9 @@ function App() {
   const [pendingRequestId, setPendingRequestId] = useState<string | null>(null)
   const [openImportCounter, setOpenImportCounter] = useState(0)
   const [storageInfo, setStorageInfo] = useState<WorkspaceStorageInfo | null>(null)
+  const [gitSyncStatus, setGitSyncStatus] = useState<GitSyncStatus | null>(null)
+  const [gitSyncOpen, setGitSyncOpen] = useState(false)
+  const gitPillAnchorRef = useRef<HTMLDivElement | null>(null)
   const [vaultStatus, setVaultStatus] = useState<VaultStatus>({ unlocked: false, hasPassphrase: false, secretCount: 0 })
   const workspaceRef = useRef<WorkspaceData | null>(null)
   const secretChangesRef = useRef<Record<string, string | null>>({})
@@ -173,7 +168,7 @@ function App() {
   useEffect(() => {
     let active = true
     if (!window.perseid) {
-      setError('The Electron bridge is unavailable. Open Perseid through Electron.')
+      setError('The Perseid desktop bridge is unavailable.')
       return () => { active = false }
     }
 
@@ -194,7 +189,15 @@ function App() {
       .catch((reason: unknown) => { if (active) setError(errorMessage(reason)) })
 
     window.perseid.getWorkspaceStorage?.()
-      .then((info) => { if (active) setStorageInfo(info) })
+      .then((info) => {
+        if (!active) return
+        setStorageInfo(info)
+        if (info.mode === 'folder') {
+          window.perseid.getGitSyncStatus?.({ fetch: false })
+            .then((st) => { if (active) setGitSyncStatus(st) })
+            .catch(() => { /* optional git sync status */ })
+        }
+      })
       .catch(() => { /* optional storage status */ })
     window.perseid.getVaultStatus?.()
       .then((status) => { if (active) setVaultStatus(status) })
@@ -328,7 +331,14 @@ function App() {
       setDirtyRequestIds(new Set())
       if (!options?.silent) setNotice(storageInfo?.mode === 'folder' ? 'Workspace synced to Git folder.' : 'Workspace saved locally.')
       window.perseid.getWorkspaceStorage?.()
-        .then((info) => setStorageInfo(info))
+        .then((info) => {
+          setStorageInfo(info)
+          if (info.mode === 'folder') {
+            window.perseid.getGitSyncStatus?.({ fetch: false })
+              .then((st) => setGitSyncStatus(st))
+              .catch(() => { /* ignore */ })
+          }
+        })
         .catch(() => { /* ignore */ })
       window.perseid.getVaultStatus?.()
         .then((status) => setVaultStatus(status))
@@ -462,14 +472,16 @@ function App() {
   async function executeSequence(
     sequenceId: string,
     runId: string,
-    dataRows?: Array<Record<string, string>>
+    dataRows?: Array<Record<string, string>>,
+    dataFilePath?: string
   ): Promise<RunReport> {
     const saved = await saveWorkspace()
     if (!saved) throw new Error('Save the workspace before running this sequence.')
     const report = await window.perseid.executeSequence({
       runId,
       sequenceId,
-      ...(dataRows && dataRows.length > 0 ? { dataRows } : {})
+      ...(dataRows && dataRows.length > 0 ? { dataRows } : {}),
+      ...(dataFilePath ? { dataFilePath } : {})
     })
     try {
       setRunReports(await window.perseid.getRunReports())
@@ -481,20 +493,45 @@ function App() {
     return report
   }
 
-  async function switchWorkspaceStorage(input: SwitchWorkspaceStorageInput): Promise<void> {
-    if (!window.perseid?.switchWorkspaceStorage) return
-    const result = await window.perseid.switchWorkspaceStorage(input)
+  function applyWorkspaceReload(result: WorkspaceReloadResult, message?: string): void {
     setWorkspace(result.workspace)
     setStorageInfo(result.storage)
     setSecretChanges({})
     setDirty(false)
     setDirtyRequestIds(new Set())
     setError(null)
-    setNotice(
+    if (message) setNotice(message)
+  }
+
+  function handleGitStatusSync(status: GitSyncStatus): void {
+    setGitSyncStatus(status)
+    setStorageInfo((current) => {
+      if (!current || current.mode !== 'folder') return current
+      return {
+        ...current,
+        isGitRepo: status.isGitRepo,
+        gitBranch: status.branch ?? current.gitBranch,
+        gitChangedFiles: status.changes.length
+      }
+    })
+  }
+
+  async function switchWorkspaceStorage(input: SwitchWorkspaceStorageInput): Promise<void> {
+    if (!window.perseid?.switchWorkspaceStorage) return
+    const result = await window.perseid.switchWorkspaceStorage(input)
+    setGitSyncOpen(false)
+    setGitSyncStatus(null)
+    applyWorkspaceReload(
+      result,
       result.storage.mode === 'folder'
         ? `Linked Git workspace folder: ${result.storage.folderPath}`
         : 'Switched back to local AppData workspace.'
     )
+    if (result.storage.mode === 'folder') {
+      window.perseid.getGitSyncStatus?.({ fetch: false })
+        .then((st) => setGitSyncStatus(st))
+        .catch(() => { /* ignore */ })
+    }
     const [nextHistory, nextReports] = await Promise.all([
       window.perseid.getHistory(),
       window.perseid.getRunReports()
@@ -506,13 +543,12 @@ function App() {
   async function reloadWorkspaceStorage(): Promise<void> {
     if (!window.perseid?.reloadWorkspaceStorage) return
     const result = await window.perseid.reloadWorkspaceStorage()
-    setWorkspace(result.workspace)
-    setStorageInfo(result.storage)
-    setSecretChanges({})
-    setDirty(false)
-    setDirtyRequestIds(new Set())
-    setError(null)
-    setNotice('Reloaded workspace from disk.')
+    applyWorkspaceReload(result, 'Reloaded workspace from disk.')
+    if (result.storage.mode === 'folder') {
+      window.perseid.getGitSyncStatus?.({ fetch: false })
+        .then((st) => setGitSyncStatus(st))
+        .catch(() => { /* ignore */ })
+    }
   }
 
   async function clearHistory(): Promise<void> {
@@ -583,6 +619,7 @@ function App() {
   }, [])
 
   const activeNav = navigation.find((item) => item.id === section)
+  const activeSectionLabel = section === 'vault' ? 'Secret Vault' : activeNav?.label
 
   return (
     <div className="app-shell">
@@ -599,32 +636,65 @@ function App() {
             />
           </div>
           <div className="topbar-title">
-            <h1>{activeNav?.label}</h1>
+            <h1>{activeSectionLabel}</h1>
             {storageInfo?.mode === 'folder' && (
-              <div className="git-topbar-pill">
-                <button
-                  type="button"
-                  className="git-topbar-link"
-                  title={storageInfo.path}
-                  onClick={() => {
+              <div className="git-topbar-anchor" ref={gitPillAnchorRef}>
+                <div className={`git-topbar-pill ${gitSyncOpen ? 'is-open' : ''}`}>
+                  <button
+                    type="button"
+                    className="git-topbar-link"
+                    aria-expanded={gitSyncOpen}
+                    aria-haspopup="dialog"
+                    title={`${storageInfo.path} · Click for Git Pull, Commit & Push`}
+                    onClick={() => setGitSyncOpen((open) => !open)}
+                  >
+                    <span>Git</span>
+                    <strong>{gitSyncStatus?.branch ?? storageInfo.gitBranch ?? 'folder'}</strong>
+                    {gitSyncStatus && gitSyncStatus.behind > 0 && (
+                      <span className="git-sync-pill-delta is-behind" title={`${gitSyncStatus.behind} commit(s) behind`}>
+                        ↓{gitSyncStatus.behind}
+                      </span>
+                    )}
+                    {gitSyncStatus && gitSyncStatus.ahead > 0 && (
+                      <span className="git-sync-pill-delta is-ahead" title={`${gitSyncStatus.ahead} commit(s) ahead`}>
+                        ↑{gitSyncStatus.ahead}
+                      </span>
+                    )}
+                    {(gitSyncStatus ? gitSyncStatus.changes.length : (storageInfo.gitChangedFiles ?? 0)) > 0 && (
+                      <span className="git-dirty-count">
+                        {gitSyncStatus ? gitSyncStatus.changes.length : storageInfo.gitChangedFiles}
+                      </span>
+                    )}
+                    <span className="git-topbar-caret" aria-hidden="true">▾</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="git-topbar-reload"
+                    title="Reload YAML files from disk (after git pull / branch switch)"
+                    onClick={() => { void reloadWorkspaceStorage() }}
+                  >
+                    ↻
+                  </button>
+                </div>
+                <GitSyncPopover
+                  open={gitSyncOpen}
+                  anchorRef={gitPillAnchorRef}
+                  hasUnsavedChanges={dirty}
+                  savingWorkspace={saving}
+                  initialStatus={gitSyncStatus}
+                  onClose={() => setGitSyncOpen(false)}
+                  onSaveWorkspace={async () => { await saveWorkspace({ silent: true }) }}
+                  onApplyReload={(reloaded) => applyWorkspaceReload(reloaded)}
+                  onStatusSync={handleGitStatusSync}
+                  onOpenGitSettings={() => {
                     setSettingsTab('git')
                     setSection('settings')
                   }}
-                >
-                  <span>Git</span>
-                  <strong>{storageInfo.gitBranch ?? 'folder'}</strong>
-                  {storageInfo.gitChangedFiles !== undefined && storageInfo.gitChangedFiles > 0 && (
-                    <span className="git-dirty-count">{storageInfo.gitChangedFiles}</span>
-                  )}
-                </button>
-                <button
-                  type="button"
-                  className="git-topbar-reload"
-                  title="Reload YAML files from disk (after git pull / branch switch)"
-                  onClick={() => { void reloadWorkspaceStorage() }}
-                >
-                  ↻
-                </button>
+                  onNotify={(message) => {
+                    setError(null)
+                    setNotice(message)
+                  }}
+                />
               </div>
             )}
           </div>
@@ -700,20 +770,12 @@ function App() {
           <div className="sidebar-footer">
             <button
               type="button"
-              className={`vault-footer-btn ${vaultStatus.unlocked ? 'unlocked' : 'locked'}`}
-              title={vaultStatus.unlocked ? 'Vault unlocked — click to lock now' : 'Vault locked — click to open Vault'}
-              onClick={() => {
-                if (vaultStatus.unlocked) {
-                  void window.perseid.lockVault().then((st) => {
-                    setVaultStatus(st)
-                    setNotice('Secret vault locked.')
-                  })
-                } else {
-                  setSection('vault')
-                }
-              }}
+              className={`vault-footer-btn ${vaultStatus.unlocked ? 'unlocked' : 'locked'}${section === 'vault' ? ' active' : ''}`}
+              aria-current={section === 'vault' ? 'page' : undefined}
+              title={vaultStatus.unlocked ? 'Secret Vault (Unlocked)' : 'Secret Vault (Locked)'}
+              onClick={() => setSection('vault')}
             >
-              <svg width="13" height="13" viewBox="0 0 18 18" fill="none" stroke="currentColor" strokeWidth="1.75" aria-hidden="true">
+              <svg width="14" height="14" viewBox="0 0 18 18" fill="none" stroke="currentColor" strokeWidth="1.75" aria-hidden="true">
                 <rect x="3.5" y="8" width="11" height="7.5" rx="1.5" />
                 {vaultStatus.unlocked ? (
                   <path d="M6 8V5.5a3 3 0 0 1 5.6-1.5" />
@@ -721,13 +783,29 @@ function App() {
                   <path d="M6 8V5.75a3 3 0 0 1 6 0V8" />
                 )}
               </svg>
-              <span>{vaultStatus.unlocked ? 'Lock' : 'Vault'}</span>
+              <span>Vault</span>
             </button>
-            <div className="local-status">
+            <button
+              type="button"
+              className="local-status local-status-btn"
+              title={
+                storageInfo?.mode === 'folder'
+                  ? 'Open Git Sync (Pull, Commit & Push)'
+                  : 'Link a Git folder workspace in Settings'
+              }
+              onClick={() => {
+                if (storageInfo?.mode === 'folder') {
+                  setGitSyncOpen((open) => !open)
+                } else {
+                  setSettingsTab('git')
+                  setSection('settings')
+                }
+              }}
+            >
               {storageInfo?.mode === 'folder'
-                ? `Git${storageInfo.gitBranch ? ` · ${storageInfo.gitBranch}` : ' folder'}`
+                ? `Git${gitSyncStatus?.branch ?? storageInfo.gitBranch ? ` · ${gitSyncStatus?.branch ?? storageInfo.gitBranch}` : ' folder'}`
                 : 'Local only'}
-            </div>
+            </button>
             {appInfo && <small>v{appInfo.version}</small>}
           </div>
         </aside>
@@ -777,6 +855,19 @@ function App() {
                     }}
                   />
                 </div>
+                <div className="workspace-section-keepalive" hidden={section !== 'sequences'}>
+                  <SequencesView
+                    sequences={workspace.sequences}
+                    collections={workspace.collections}
+                    activeEnvironment={workspace.environments.find((environment) => environment.id === workspace.settings.activeEnvironmentId)}
+                    isActive={section === 'sequences'}
+                    onChange={(mutator) => changeWorkspace((draft) => { mutator(draft.sequences) })}
+                    onRun={executeSequence}
+                    onCancel={(runId) => { void cancelRequest(runId) }}
+                    onOpenReports={() => setSection('reports')}
+                    onOpenRequest={openRequestInCollections}
+                  />
+                </div>
                 {section === 'environments' ? (
                   <EnvironmentsView
                     environments={workspace.environments}
@@ -805,15 +896,6 @@ function App() {
                     onReplay={executeRequest}
                     onSaveToCollection={saveHistoryRequestToCollection}
                   />
-                ) : section === 'sequences' ? (
-                  <SequencesView
-                    sequences={workspace.sequences}
-                    collections={workspace.collections}
-                    onChange={(mutator) => changeWorkspace((draft) => { mutator(draft.sequences) })}
-                    onRun={executeSequence}
-                    onCancel={(runId) => { void cancelRequest(runId) }}
-                    onOpenReports={() => setSection('reports')}
-                  />
                 ) : section === 'reports' ? (
                   <ReportsView reports={runReports} onClear={() => { void clearRunReports() }} />
                 ) : section === 'docs' ? (
@@ -839,6 +921,7 @@ function App() {
                     onChange={changeSettings}
                     onSwitchStorage={switchWorkspaceStorage}
                     onReloadStorage={reloadWorkspaceStorage}
+                    onOpenGitSync={() => setGitSyncOpen(true)}
                   />
                 ) : null}
               </>

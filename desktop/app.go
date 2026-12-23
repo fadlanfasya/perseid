@@ -268,6 +268,15 @@ func (a *App) ExecuteSequence(raw string) (string, error) {
 		return "", fmt.Errorf("sequence %q not found", in.SequenceID)
 	}
 
+	dataRows := in.DataRows
+	if len(dataRows) == 0 && strings.TrimSpace(in.DataFilePath) != "" {
+		parsed, _, _, loadErr := loadSequenceDataFile(strings.TrimSpace(in.DataFilePath))
+		if loadErr != nil {
+			return "", fmt.Errorf("failed to load data file: %w", loadErr)
+		}
+		dataRows = parsed.Rows
+	}
+
 	runCtx, cancel := context.WithCancel(context.Background())
 	a.mu.Lock()
 	a.cancels[in.RunID] = cancel
@@ -280,11 +289,28 @@ func (a *App) ExecuteSequence(raw string) (string, error) {
 		a.mu.Unlock()
 	}()
 
-	report, secrets := ExecuteSequenceRun(runCtx, in.RunID, *target, ws.Collections, rt, a.cookieJar, in.DataRows, SequenceCallbacks{
+	isLargeBatch := len(dataRows) > 25
+	var lastProgressEmit time.Time
+	historyLimit := rt.HistoryLimit
+	if historyLimit <= 0 {
+		historyLimit = 100
+	}
+	var batchedHistory []HistoryEntry
+
+	report, secrets := ExecuteSequenceRun(runCtx, in.RunID, *target, ws.Collections, rt, a.cookieJar, dataRows, SequenceCallbacks{
 		OnProgress: func(ev SequenceStepProgressEvent) {
-			if a.ctx != nil {
-				runtime.EventsEmit(a.ctx, "sequence:progress", mustJSON(ev))
+			if a.ctx == nil {
+				return
 			}
+			if isLargeBatch && ev.Phase != "prompting" && ev.Phase != "waiting" && ev.Phase != "failed" && ev.Phase != "cancelled" {
+				now := time.Now()
+				isFinalIter := ev.IterationIndex != nil && ev.TotalIterations > 0 && *ev.IterationIndex >= ev.TotalIterations-1
+				if !isFinalIter && now.Sub(lastProgressEmit) < 80*time.Millisecond {
+					return
+				}
+				lastProgressEmit = now
+			}
+			runtime.EventsEmit(a.ctx, "sequence:progress", mustJSON(ev))
 		},
 		OnPrompt: func(req SequencePromptRequest) (*SequencePromptResponse, error) {
 			if a.ctx == nil {
@@ -303,10 +329,20 @@ func (a *App) ExecuteSequence(raw string) (string, error) {
 			}
 		},
 		OnHistory: func(entry HistoryEntry, sec []string) {
+			if isLargeBatch {
+				batchedHistory = append(batchedHistory, entry)
+				if len(batchedHistory) > historyLimit*2 {
+					batchedHistory = batchedHistory[len(batchedHistory)-historyLimit:]
+				}
+				return
+			}
 			_ = a.store.AppendHistory(entry, sec, rt.HistoryLimit)
 		},
 	})
 
+	if isLargeBatch && len(batchedHistory) > 0 {
+		_ = a.store.AppendHistoryBatch(batchedHistory, secrets, historyLimit)
+	}
 	_ = a.store.AppendRunReport(report, secrets, ws.Settings.ReportRetention)
 	return mustJSON(report), nil
 }
@@ -421,6 +457,38 @@ func (a *App) ReloadWorkspaceStorage() (string, error) {
 	}), nil
 }
 
+func (a *App) GetGitSyncStatus(raw string) string {
+	var in struct {
+		Fetch bool `json:"fetch"`
+	}
+	_ = json.Unmarshal([]byte(raw), &in)
+	return mustJSON(a.store.GetGitSyncStatus(in.Fetch))
+}
+
+func (a *App) GitPull() string {
+	return mustJSON(a.store.GitPull())
+}
+
+func (a *App) GitCommit(raw string) string {
+	var in GitCommitInput
+	if err := json.Unmarshal([]byte(raw), &in); err != nil {
+		return mustJSON(GitActionResult{
+			OK:     false,
+			Error:  "Invalid Git commit payload.",
+			Status: a.store.GetGitSyncStatus(false),
+		})
+	}
+	return mustJSON(a.store.GitCommit(in))
+}
+
+func (a *App) GitPush() string {
+	return mustJSON(a.store.GitPush())
+}
+
+func (a *App) OpenGitTerminal() string {
+	return mustJSON(a.store.OpenGitTerminal())
+}
+
 func (a *App) PickFile(raw string) string {
 	var in PickFileInput
 	_ = json.Unmarshal([]byte(raw), &in)
@@ -484,6 +552,116 @@ func (a *App) EncodeFile(raw string) string {
 		res.Value = enc.Value
 	}
 	return mustJSON(res)
+}
+
+func (a *App) PickDataFile() string {
+	if a.ctx == nil {
+		return mustJSON(PickedDataFileResult{Cancelled: true})
+	}
+	selected, err := runtime.OpenFileDialog(a.ctx, runtime.OpenDialogOptions{
+		Title: "Select CSV or JSON data file",
+		Filters: []runtime.FileFilter{
+			{DisplayName: "CSV & JSON Files (*.csv;*.json)", Pattern: "*.csv;*.json"},
+			{DisplayName: "CSV Files (*.csv)", Pattern: "*.csv"},
+			{DisplayName: "JSON Files (*.json)", Pattern: "*.json"},
+			{DisplayName: "All Files (*.*)", Pattern: "*.*"},
+		},
+	})
+	if err != nil || selected == "" {
+		return mustJSON(PickedDataFileResult{Cancelled: true})
+	}
+	parsed, raw, sizeBytes, loadErr := loadSequenceDataFile(selected)
+	if loadErr != nil {
+		return mustJSON(PickedDataFileResult{
+			Cancelled: false,
+			FilePath:  selected,
+			FileName:  filepath.Base(selected),
+			SizeBytes: sizeBytes,
+			Error:     loadErr.Error(),
+		})
+	}
+	res := PickedDataFileResult{
+		Cancelled: false,
+		FilePath:  selected,
+		FileName:  filepath.Base(selected),
+		SizeBytes: sizeBytes,
+		Format:    parsed.Format,
+		Columns:   parsed.Columns,
+		RowCount:  len(parsed.Rows),
+		Preview:   buildTextPreview(raw, 6, 4096),
+	}
+	if sizeBytes <= maxInlineDataFileBytes {
+		res.InlineText = string(raw)
+	}
+	return mustJSON(res)
+}
+
+func (a *App) PickTextFile(raw string) string {
+	var in PickTextFileInput
+	_ = json.Unmarshal([]byte(raw), &in)
+	if a.ctx == nil {
+		return mustJSON(PickedTextFileResult{Cancelled: true})
+	}
+	title := in.Title
+	if title == "" {
+		title = "Select file"
+	}
+	var filters []runtime.FileFilter
+	if strings.TrimSpace(in.FilterGlob) != "" {
+		label := in.FilterLabel
+		if label == "" {
+			label = "Supported Files"
+		}
+		filters = append(filters, runtime.FileFilter{DisplayName: label, Pattern: in.FilterGlob})
+	}
+	filters = append(filters, runtime.FileFilter{DisplayName: "All Files (*.*)", Pattern: "*.*"})
+
+	selected, err := runtime.OpenFileDialog(a.ctx, runtime.OpenDialogOptions{
+		Title:   title,
+		Filters: filters,
+	})
+	if err != nil || selected == "" {
+		return mustJSON(PickedTextFileResult{Cancelled: true})
+	}
+	info, err := os.Stat(selected)
+	if err != nil {
+		return mustJSON(PickedTextFileResult{
+			Cancelled: false,
+			FilePath:  selected,
+			FileName:  filepath.Base(selected),
+			Error:     err.Error(),
+		})
+	}
+	maxBytes := in.MaxBytes
+	if maxBytes <= 0 {
+		maxBytes = 10 * 1024 * 1024
+	}
+	if info.Size() > maxBytes {
+		return mustJSON(PickedTextFileResult{
+			Cancelled: false,
+			FilePath:  selected,
+			FileName:  filepath.Base(selected),
+			SizeBytes: info.Size(),
+			Error:     fmt.Sprintf("File exceeds the %d MB limit.", maxBytes/(1024*1024)),
+		})
+	}
+	data, err := os.ReadFile(selected)
+	if err != nil {
+		return mustJSON(PickedTextFileResult{
+			Cancelled: false,
+			FilePath:  selected,
+			FileName:  filepath.Base(selected),
+			SizeBytes: info.Size(),
+			Error:     err.Error(),
+		})
+	}
+	return mustJSON(PickedTextFileResult{
+		Cancelled: false,
+		FilePath:  selected,
+		FileName:  filepath.Base(selected),
+		SizeBytes: info.Size(),
+		Content:   string(data),
+	})
 }
 
 func (a *App) resolveCliCommand() (string, []string, bool) {
@@ -570,6 +748,7 @@ func (a *App) TestMcpServer() string {
 
 	args := append(append([]string{}, baseArgs...), "--workspace", storage.Path)
 	cmd := exec.CommandContext(ctx, cmdName, args...)
+	hideCmdWindow(cmd)
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
 		return mustJSON(McpServerTestResult{OK: false, DurationMs: time.Since(start).Milliseconds(), Error: err.Error()})

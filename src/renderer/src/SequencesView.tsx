@@ -1,18 +1,310 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import type { Collection, FileEncodingMode, RequestDefinition } from '../../shared/domain'
+import type { Collection, Environment, FileEncodingMode, RequestDefinition } from '../../shared/domain'
 import { parseSequenceDataInput } from '../../shared/data-table'
 import type { SequenceStepProgressEvent } from '../../shared/ipc'
 import type { Assertion, RunReport, SequenceDefinition, SequenceStep, StepConditionOperator, StepInputPrompt, StepReport } from '../../shared/testing'
+import { HighlightedCode } from './CodeHighlight'
 import { SequenceResultModal } from './SequenceResultModal'
 import { createId, createSequence, createSequenceStep, flattenRequests } from './workspace-utils'
 
 interface SequencesViewProps {
   sequences: SequenceDefinition[]
   collections: Collection[]
+  activeEnvironment?: Environment
+  isActive?: boolean
   onChange: (mutator: (sequences: SequenceDefinition[]) => void) => void
-  onRun: (sequenceId: string, runId: string, dataRows?: Array<Record<string, string>>) => Promise<RunReport>
+  onRun: (
+    sequenceId: string,
+    runId: string,
+    dataRows?: Array<Record<string, string>>,
+    dataFilePath?: string
+  ) => Promise<RunReport>
   onCancel: (runId: string) => void
   onOpenReports?: () => void
+  onOpenRequest?: (requestId: string) => void
+}
+
+interface LoadedDataFile {
+  filePath: string
+  fileName: string
+  sizeBytes: number
+  format: 'csv' | 'json'
+  columns: string[]
+  rowCount: number
+  preview: string
+}
+
+interface SequenceDataDraft {
+  dataInput: string
+  loadedFileName?: string | null
+  loadedDataFile: LoadedDataFile | null
+}
+
+const SEQUENCE_DATA_STORAGE_KEY = 'perseid-sequence-data-drafts'
+const MAX_PERSISTED_INLINE_CHARS = 512_000
+const EMPTY_DATA_DRAFT: SequenceDataDraft = {
+  dataInput: '',
+  loadedFileName: null,
+  loadedDataFile: null
+}
+
+function loadStoredDataDrafts(): Record<string, SequenceDataDraft> {
+  if (typeof window === 'undefined') return {}
+  try {
+    const raw = window.localStorage.getItem(SEQUENCE_DATA_STORAGE_KEY)
+    if (!raw) return {}
+    const parsed = JSON.parse(raw) as unknown
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {}
+    const cleaned: Record<string, SequenceDataDraft> = {}
+    for (const [key, value] of Object.entries(parsed as Record<string, unknown>)) {
+      if (!value || typeof value !== 'object') continue
+      const record = value as Record<string, unknown>
+      const dataInput = typeof record.dataInput === 'string' ? record.dataInput : ''
+      const loadedFileName = typeof record.loadedFileName === 'string' ? record.loadedFileName : null
+      const fileCandidate = record.loadedDataFile
+      let loadedDataFile: LoadedDataFile | null = null
+      if (fileCandidate && typeof fileCandidate === 'object') {
+        const fc = fileCandidate as Record<string, unknown>
+        if (
+          typeof fc.filePath === 'string' &&
+          typeof fc.fileName === 'string' &&
+          typeof fc.rowCount === 'number' &&
+          (fc.format === 'csv' || fc.format === 'json')
+        ) {
+          loadedDataFile = {
+            filePath: fc.filePath,
+            fileName: fc.fileName,
+            sizeBytes: typeof fc.sizeBytes === 'number' ? fc.sizeBytes : 0,
+            format: fc.format,
+            columns: Array.isArray(fc.columns) ? fc.columns.filter((c): c is string => typeof c === 'string') : [],
+            rowCount: fc.rowCount,
+            preview: typeof fc.preview === 'string' ? fc.preview : ''
+          }
+        }
+      }
+      if (dataInput || loadedDataFile) {
+        cleaned[key] = { dataInput, loadedFileName, loadedDataFile }
+      }
+    }
+    return cleaned
+  } catch {
+    return {}
+  }
+}
+
+function saveStoredDataDrafts(drafts: Record<string, SequenceDataDraft>): void {
+  if (typeof window === 'undefined') return
+  try {
+    const serializable: Record<string, SequenceDataDraft> = {}
+    for (const [key, draft] of Object.entries(drafts)) {
+      if (!draft.dataInput && !draft.loadedDataFile) continue
+      if (draft.dataInput.length > MAX_PERSISTED_INLINE_CHARS && !draft.loadedDataFile) continue
+      serializable[key] = {
+        dataInput: draft.dataInput.length <= MAX_PERSISTED_INLINE_CHARS ? draft.dataInput : '',
+        loadedFileName: draft.loadedFileName ?? null,
+        loadedDataFile: draft.loadedDataFile
+      }
+    }
+    if (Object.keys(serializable).length === 0) {
+      window.localStorage.removeItem(SEQUENCE_DATA_STORAGE_KEY)
+    } else {
+      window.localStorage.setItem(SEQUENCE_DATA_STORAGE_KEY, JSON.stringify(serializable))
+    }
+  } catch {
+    // Ignore localStorage quota or availability errors
+  }
+}
+
+function formatBodyBadge(body: RequestDefinition['body']): string {
+  if (body.type === 'none') return 'NONE'
+  if (body.type === 'raw') return body.format.toUpperCase()
+  if (body.type === 'graphql') return 'GRAPHQL'
+  if (body.type === 'urlencoded') return 'URLENCODED'
+  return 'MULTIPART'
+}
+
+function formatRawBodyForDisplay(content: string, format: 'json' | 'text' | 'xml'): string {
+  if (format !== 'json' || !content.trim()) return content
+  try {
+    return JSON.stringify(JSON.parse(content), null, 2)
+  } catch {
+    return content
+  }
+}
+
+function extractCopyableBody(body: RequestDefinition['body']): string | null {
+  if (body.type === 'raw') return body.content.trim() ? body.content : null
+  if (body.type === 'graphql') {
+    const parts = [body.query.trim(), body.variables.trim() ? `# Variables\n${body.variables.trim()}` : ''].filter(Boolean)
+    return parts.length > 0 ? parts.join('\n\n') : null
+  }
+  if (body.type === 'urlencoded') {
+    const active = body.fields.filter((f) => f.enabled && f.key.trim())
+    return active.length > 0 ? active.map((f) => `${f.key}=${f.value}`).join('&') : null
+  }
+  if (body.type === 'multipart') {
+    const active = body.fields.filter((f) => f.enabled && f.key.trim())
+    return active.length > 0
+      ? active.map((f) => (f.type === 'file' ? `${f.key}=@${f.filePath}` : `${f.key}=${f.value}`)).join('\n')
+      : null
+  }
+  return null
+}
+
+function StepRequestBodyPreview({
+  request,
+  environment,
+  onOpenRequest
+}: {
+  request: RequestDefinition
+  environment?: Environment
+  onOpenRequest?: (requestId: string) => void
+}) {
+  const [collapsed, setCollapsed] = useState(false)
+  const [expandedHeight, setExpandedHeight] = useState(false)
+  const [copied, setCopied] = useState(false)
+  const body = request.body
+  const badge = formatBodyBadge(body)
+  const copyable = extractCopyableBody(body)
+
+  useEffect(() => {
+    setCopied(false)
+  }, [request.id])
+
+  function handleCopy() {
+    if (!copyable || typeof navigator === 'undefined' || !navigator.clipboard) return
+    void navigator.clipboard.writeText(copyable).then(() => {
+      setCopied(true)
+      window.setTimeout(() => setCopied(false), 1400)
+    })
+  }
+
+  return (
+    <div className="seq-body-preview" aria-label="Selected request body preview">
+      <div className="seq-body-preview-head">
+        <div className="seq-body-preview-title">
+          <button
+            type="button"
+            className="seq-body-toggle"
+            aria-expanded={!collapsed}
+            onClick={() => setCollapsed((c) => !c)}
+          >
+            <span className="seq-body-caret" aria-hidden="true">{collapsed ? '▸' : '▾'}</span>
+            <strong>Request body</strong>
+          </button>
+          <span className="seq-body-badge">{badge}</span>
+        </div>
+        <div className="seq-body-preview-actions">
+          {copyable && (
+            <button
+              type="button"
+              className="button button-small button-secondary"
+              onClick={handleCopy}
+            >
+              {copied ? 'Copied' : 'Copy'}
+            </button>
+          )}
+          {!collapsed && (body.type === 'raw' || body.type === 'graphql') && copyable && (
+            <button
+              type="button"
+              className="button button-small button-secondary"
+              onClick={() => setExpandedHeight((v) => !v)}
+            >
+              {expandedHeight ? 'Compact' : 'Expand'}
+            </button>
+          )}
+          {onOpenRequest && (
+            <button
+              type="button"
+              className="button button-small button-secondary"
+              title="Open this request in Collections editor"
+              onClick={() => onOpenRequest(request.id)}
+            >
+              Edit
+            </button>
+          )}
+        </div>
+      </div>
+
+      {!collapsed && (
+        <div className={`seq-body-preview-content ${expandedHeight ? 'is-expanded' : ''}`}>
+          {body.type === 'none' ? (
+            <div className="seq-body-empty">No request body configured.</div>
+          ) : body.type === 'raw' ? (
+            body.content.trim() ? (
+              <HighlightedCode
+                value={formatRawBodyForDisplay(body.content, body.format)}
+                className="seq-body-code"
+                environment={environment}
+              />
+            ) : (
+              <div className="seq-body-empty">Empty {body.format.toUpperCase()} body.</div>
+            )
+          ) : body.type === 'graphql' ? (
+            <div className="seq-body-graphql">
+              {body.query.trim() ? (
+                <div>
+                  <span className="seq-body-sublabel">Query</span>
+                  <HighlightedCode value={body.query} className="seq-body-code" environment={environment} />
+                </div>
+              ) : (
+                <div className="seq-body-empty">Empty GraphQL query.</div>
+              )}
+              {body.variables.trim() && (
+                <div>
+                  <span className="seq-body-sublabel">Variables</span>
+                  <HighlightedCode
+                    value={formatRawBodyForDisplay(body.variables, 'json')}
+                    className="seq-body-code"
+                    environment={environment}
+                  />
+                </div>
+              )}
+            </div>
+          ) : body.type === 'urlencoded' ? (
+            body.fields.length === 0 ? (
+              <div className="seq-body-empty">No form fields configured.</div>
+            ) : (
+              <div className="seq-body-kv-list">
+                {body.fields.map((field) => (
+                  <div className={`seq-body-kv-row ${field.enabled ? '' : 'is-disabled'}`} key={field.id}>
+                    <code>{field.key || '—'}</code>
+                    <span>{field.value || '—'}</span>
+                  </div>
+                ))}
+              </div>
+            )
+          ) : body.fields.length === 0 ? (
+            <div className="seq-body-empty">No multipart fields configured.</div>
+          ) : (
+            <div className="seq-body-kv-list">
+              {body.fields.map((field) => (
+                <div className={`seq-body-kv-row ${field.enabled ? '' : 'is-disabled'}`} key={field.id}>
+                  <code>{field.key || '—'}</code>
+                  <span>
+                    {field.type === 'file' ? (
+                      <>
+                        <em className="seq-body-file-tag">{field.encoding ?? 'file'}</em>{' '}
+                        {field.filePath || '(no file selected)'}
+                      </>
+                    ) : (
+                      field.value || '—'
+                    )}
+                  </span>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+    </div>
+  )
+}
+
+function formatDataFileSize(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`
+  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`
 }
 
 type NodePhase = 'idle' | 'waiting' | 'prompting' | 'running' | 'retrying' | 'polling' | 'passed' | 'failed' | 'skipped' | 'cancelled'
@@ -152,10 +444,13 @@ function FlowConnector({ state }: { state: 'idle' | 'active' | 'passed' | 'faile
 export function SequencesView({
   sequences,
   collections,
+  activeEnvironment,
+  isActive = true,
   onChange,
   onRun,
   onCancel,
-  onOpenReports
+  onOpenReports,
+  onOpenRequest
 }: SequencesViewProps) {
   const [selectedId, setSelectedId] = useState<string | null>(sequences[0]?.id ?? null)
   const [activeStepId, setActiveStepId] = useState<string | null>(null)
@@ -170,8 +465,51 @@ export function SequencesView({
   const [completionModalReport, setCompletionModalReport] = useState<RunReport | null>(null)
   const [runError, setRunError] = useState<string | null>(null)
   const [showDataDrawer, setShowDataDrawer] = useState(false)
-  const [dataInput, setDataInput] = useState('')
+  const [dataBySequence, setDataBySequence] = useState<Record<string, SequenceDataDraft>>(() => loadStoredDataDrafts())
+  const [dataFileError, setDataFileError] = useState<string | null>(null)
+  const [loadingDataFile, setLoadingDataFile] = useState(false)
   const dataFileInputRef = useRef<HTMLInputElement | null>(null)
+
+  useEffect(() => {
+    if (sequences.length === 0) {
+      if (selectedId !== null) setSelectedId(null)
+      return
+    }
+    if (!selectedId || !sequences.some((entry) => entry.id === selectedId)) {
+      setSelectedId(sequences[0].id)
+    }
+  }, [sequences, selectedId])
+
+  useEffect(() => {
+    saveStoredDataDrafts(dataBySequence)
+  }, [dataBySequence])
+
+  const activeDraftKey = selectedId ?? '__default__'
+  const activeDataDraft = dataBySequence[activeDraftKey] ?? EMPTY_DATA_DRAFT
+  const dataInput = activeDataDraft.dataInput
+  const loadedFileName = activeDataDraft.loadedFileName ?? null
+  const loadedDataFile = activeDataDraft.loadedDataFile
+
+  function updateActiveDataDraft(updater: (current: SequenceDataDraft) => SequenceDataDraft) {
+    setDataBySequence((prev) => {
+      const current = prev[activeDraftKey] ?? EMPTY_DATA_DRAFT
+      const nextDraft = updater(current)
+      if (!nextDraft.dataInput && !nextDraft.loadedDataFile) {
+        if (!(activeDraftKey in prev)) return prev
+        const { [activeDraftKey]: _removed, ...rest } = prev
+        return rest
+      }
+      return { ...prev, [activeDraftKey]: nextDraft }
+    })
+  }
+
+  function clearDataRun() {
+    setDataFileError(null)
+    updateActiveDataDraft(() => EMPTY_DATA_DRAFT)
+    if (dataFileInputRef.current) {
+      dataFileInputRef.current.value = ''
+    }
+  }
 
   const parsedData = useMemo(() => {
     if (!dataInput.trim()) return { table: null, error: null }
@@ -181,6 +519,58 @@ export function SequencesView({
       return { table: null, error: reason instanceof Error ? reason.message : 'Invalid data format.' }
     }
   }, [dataInput])
+
+  const batchRowCount = loadedDataFile ? loadedDataFile.rowCount : (parsedData.table?.rows.length ?? 0)
+  const batchColumns = loadedDataFile ? loadedDataFile.columns : (parsedData.table?.columns ?? [])
+  const batchFormat = loadedDataFile ? loadedDataFile.format : parsedData.table?.format
+  const batchReady = batchRowCount > 0
+  const hasAnyBatchData = Boolean(dataInput || loadedDataFile || dataFileError)
+  const batchError = dataFileError ?? parsedData.error
+
+  async function handleLoadDataFile() {
+    if (loadingDataFile) return
+    if (window.perseid?.pickDataFile) {
+      setLoadingDataFile(true)
+      setDataFileError(null)
+      try {
+        const result = await window.perseid.pickDataFile()
+        if (result.cancelled) return
+        if (result.error) {
+          setDataFileError(result.error)
+          return
+        }
+        if (result.inlineText !== undefined) {
+          updateActiveDataDraft(() => ({
+            dataInput: result.inlineText ?? '',
+            loadedFileName: result.fileName ?? null,
+            loadedDataFile: null
+          }))
+          return
+        }
+        if (result.filePath && result.rowCount && result.format) {
+          updateActiveDataDraft(() => ({
+            dataInput: '',
+            loadedFileName: result.fileName ?? result.filePath ?? null,
+            loadedDataFile: {
+              filePath: result.filePath!,
+              fileName: result.fileName ?? result.filePath!,
+              sizeBytes: result.sizeBytes ?? 0,
+              format: result.format!,
+              columns: result.columns ?? [],
+              rowCount: result.rowCount!,
+              preview: result.preview ?? ''
+            }
+          }))
+        }
+      } catch (reason) {
+        setDataFileError(reason instanceof Error ? reason.message : 'Unable to load data file.')
+      } finally {
+        setLoadingDataFile(false)
+      }
+      return
+    }
+    dataFileInputRef.current?.click()
+  }
 
   const requests = flattenRequests(collections)
   const selected = sequences.find((sequence) => sequence.id === selectedId)
@@ -267,9 +657,10 @@ export function SequencesView({
 
   async function runSequence(useDataBatch = false) {
     if (!selected || selected.steps.length === 0 || running) return
-    const rows = useDataBatch ? parsedData.table?.rows : undefined
-    if (useDataBatch && (!rows || rows.length === 0)) {
-      setRunError(parsedData.error ?? 'Provide at least one CSV or JSON row to run a data batch.')
+    const filePath = useDataBatch ? loadedDataFile?.filePath : undefined
+    const rows = useDataBatch && !filePath ? parsedData.table?.rows : undefined
+    if (useDataBatch && !filePath && (!rows || rows.length === 0)) {
+      setRunError(batchError ?? 'Provide at least one CSV or JSON row to run a data batch.')
       return
     }
     const id = createId()
@@ -284,16 +675,16 @@ export function SequencesView({
     setCompletionModalReport(null)
     setLiveSteps(initialStates)
     setLiveBanner(
-      rows
-        ? `Starting batch run (${rows.length} rows × ${selected.steps.length} steps)…`
+      useDataBatch
+        ? `Starting batch run (${batchRowCount.toLocaleString()} rows × ${selected.steps.length} steps)…`
         : `Starting sequence (${selected.steps.length} steps)…`
     )
 
     try {
-      const report = await onRun(selected.id, id, rows)
+      const report = await onRun(selected.id, id, rows, filePath)
       setLastReport(report)
       const finalStates: Record<string, LiveStepState> = {}
-      for (const stepReport of report.steps) {
+      for (const stepReport of report.steps ?? []) {
         finalStates[stepReport.stepId] = {
           phase: stepReport.status,
           attempt: stepReport.attempts,
@@ -416,7 +807,7 @@ export function SequencesView({
                     title="Open run summary pop-up"
                     onClick={() => setCompletionModalReport(lastReport)}
                   >
-                    {lastReport.status} ({lastReport.durationMs.toFixed(0)} ms)
+                    {lastReport.status} ({(lastReport.durationMs ?? 0).toFixed(0)} ms)
                   </button>
                 )}
                 {running ? (
@@ -433,14 +824,28 @@ export function SequencesView({
                     Run flow
                   </button>
                 )}
-                <button
-                  type="button"
-                  className="button button-small button-secondary"
-                  aria-expanded={showDataDrawer}
-                  onClick={() => setShowDataDrawer((current) => !current)}
-                >
-                  {parsedData.table ? `Data (${parsedData.table.rows.length})` : 'Data run'}
-                </button>
+                <div className={`seq-data-trigger-group ${hasAnyBatchData ? 'has-data' : ''}`}>
+                  <button
+                    type="button"
+                    className="button button-small button-secondary"
+                    aria-expanded={showDataDrawer}
+                    onClick={() => setShowDataDrawer((current) => !current)}
+                  >
+                    {batchReady ? `Data (${batchRowCount.toLocaleString()})` : 'Data run'}
+                  </button>
+                  {hasAnyBatchData && (
+                    <button
+                      type="button"
+                      className="button button-small button-secondary seq-data-quick-clear"
+                      disabled={running}
+                      aria-label="Remove CSV or JSON batch data"
+                      title="Remove CSV/JSON data"
+                      onClick={clearDataRun}
+                    >
+                      ×
+                    </button>
+                  )}
+                </div>
                 <button
                   type="button"
                   className="button button-small button-secondary"
@@ -454,9 +859,15 @@ export function SequencesView({
                   className="button button-small button-danger"
                   onClick={() => {
                     if (!window.confirm(`Delete sequence “${selected.name}”?`)) return
+                    const deletedId = selected.id
                     onChange((draft) => {
-                      const index = draft.findIndex((entry) => entry.id === selected.id)
+                      const index = draft.findIndex((entry) => entry.id === deletedId)
                       if (index >= 0) draft.splice(index, 1)
+                    })
+                    setDataBySequence((prev) => {
+                      if (!(deletedId in prev)) return prev
+                      const { [deletedId]: _removed, ...rest } = prev
+                      return rest
                     })
                     setSelectedId(null)
                     setActiveStepId(null)
@@ -473,7 +884,7 @@ export function SequencesView({
                 <div className="seq-data-head">
                   <div>
                     <strong>Data-driven batch run (CSV or JSON)</strong>
-                    <small>Each row runs the full sequence with its columns available as {'{{column}}'} variables.</small>
+                    <small>Each row runs the full sequence with its columns available as {'{{column}}'} variables. Saved automatically across menu switches.</small>
                   </div>
                   <div className="button-row">
                     <input
@@ -484,61 +895,129 @@ export function SequencesView({
                       onChange={(event) => {
                         const file = event.target.files?.[0]
                         if (!file) return
-                        void file.text().then((text) => setDataInput(text))
+                        setDataFileError(null)
+                        void file.text()
+                          .then((text) => {
+                            updateActiveDataDraft(() => ({
+                              dataInput: text,
+                              loadedFileName: file.name,
+                              loadedDataFile: null
+                            }))
+                          })
+                          .catch(() => setDataFileError('Unable to read the selected file.'))
                         event.target.value = ''
                       }}
                     />
                     <button
                       type="button"
                       className="button button-small button-secondary"
-                      onClick={() => dataFileInputRef.current?.click()}
+                      disabled={loadingDataFile || running}
+                      onClick={() => { void handleLoadDataFile() }}
                     >
-                      Load file
+                      {loadingDataFile ? 'Loading…' : 'Load file'}
                     </button>
                     <button
                       type="button"
                       className="button button-small button-secondary"
-                      onClick={() => setDataInput(SAMPLE_DATA_CSV)}
+                      disabled={running}
+                      onClick={() => {
+                        setDataFileError(null)
+                        updateActiveDataDraft(() => ({
+                          dataInput: SAMPLE_DATA_CSV,
+                          loadedFileName: null,
+                          loadedDataFile: null
+                        }))
+                      }}
                     >
                       Sample CSV
                     </button>
-                    {dataInput && (
+                    {hasAnyBatchData && (
                       <button
                         type="button"
-                        className="button button-small button-secondary"
-                        onClick={() => setDataInput('')}
+                        className="button button-small button-danger"
+                        disabled={running}
+                        onClick={clearDataRun}
                       >
-                        Clear
+                        Remove data
                       </button>
                     )}
                     <button
                       type="button"
                       className="button button-small"
-                      disabled={running || selected.steps.length === 0 || !parsedData.table}
+                      disabled={running || selected.steps.length === 0 || !batchReady}
                       onClick={() => { void runSequence(true) }}
                     >
-                      {parsedData.table ? `Run batch (${parsedData.table.rows.length} rows)` : 'Run batch'}
+                      {batchReady ? `Run batch (${batchRowCount.toLocaleString()} rows)` : 'Run batch'}
                     </button>
                   </div>
                 </div>
-                <textarea
-                  aria-label="CSV or JSON batch data"
-                  className="script-input seq-data-textarea"
-                  rows={4}
-                  spellCheck={false}
-                  placeholder={'email,role\nalice@example.com,admin\nbob@example.com,member\n\nor JSON array: [{"email":"alice@example.com","role":"admin"}]'}
-                  value={dataInput}
-                  onChange={(event) => setDataInput(event.target.value)}
-                />
-                {parsedData.error ? (
-                  <div className="request-error" role="alert">{parsedData.error}</div>
-                ) : parsedData.table ? (
+                {loadedDataFile ? (
+                  <div className="seq-data-file-card">
+                    <div className="seq-data-file-head">
+                      <div className="seq-data-file-info">
+                        <strong>{loadedDataFile.fileName}</strong>
+                        <span>
+                          {formatDataFileSize(loadedDataFile.sizeBytes)} · Streamed from disk (large file mode)
+                        </span>
+                      </div>
+                      <button
+                        type="button"
+                        className="button button-small button-secondary"
+                        disabled={running}
+                        onClick={clearDataRun}
+                      >
+                        Remove file
+                      </button>
+                    </div>
+                    {loadedDataFile.preview && (
+                      <pre className="seq-data-file-preview">{loadedDataFile.preview}</pre>
+                    )}
+                  </div>
+                ) : (
+                  <>
+                    {loadedFileName && dataInput && (
+                      <div className="seq-data-inline-file-bar">
+                        <span>
+                          Loaded from <strong>{loadedFileName}</strong>
+                        </span>
+                        <button
+                          type="button"
+                          className="button button-small button-secondary"
+                          disabled={running}
+                          onClick={clearDataRun}
+                        >
+                          Remove file
+                        </button>
+                      </div>
+                    )}
+                    <textarea
+                      aria-label="CSV or JSON batch data"
+                      className="script-input seq-data-textarea"
+                      rows={4}
+                      spellCheck={false}
+                      placeholder={'email,role\nalice@example.com,admin\nbob@example.com,member\n\nor JSON array: [{"email":"alice@example.com","role":"admin"}]'}
+                      value={dataInput}
+                      onChange={(event) => {
+                        const value = event.target.value
+                        setDataFileError(null)
+                        updateActiveDataDraft((current) => ({
+                          dataInput: value,
+                          loadedFileName: value ? current.loadedFileName : null,
+                          loadedDataFile: null
+                        }))
+                      }}
+                    />
+                  </>
+                )}
+                {batchError ? (
+                  <div className="request-error" role="alert">{batchError}</div>
+                ) : batchReady && batchFormat ? (
                   <div className="seq-data-meta">
                     <span>
-                      Parsed {parsedData.table.rows.length} {parsedData.table.rows.length === 1 ? 'row' : 'rows'} ({parsedData.table.format.toUpperCase()})
+                      Parsed {batchRowCount.toLocaleString()} {batchRowCount === 1 ? 'row' : 'rows'} ({batchFormat.toUpperCase()})
                     </span>
                     <div className="seq-data-cols">
-                      {parsedData.table.columns.map((col) => (
+                      {batchColumns.map((col) => (
                         <code key={col}>{`{{${col}}}`}</code>
                       ))}
                     </div>
@@ -785,6 +1264,14 @@ export function SequencesView({
                             ))}
                           </select>
                         </label>
+
+                        {requestById.get(activeStep.requestId) && (
+                          <StepRequestBodyPreview
+                            request={requestById.get(activeStep.requestId)!}
+                            environment={activeEnvironment}
+                            onOpenRequest={onOpenRequest}
+                          />
+                        )}
 
                         <div className="sequence-subsection">
                           <div className="sequence-subsection-heading">
@@ -1494,15 +1981,15 @@ export function SequencesView({
                           {activeStepReport.response?.status !== undefined && (
                             <span>HTTP {activeStepReport.response.status}</span>
                           )}
-                          <span>{activeStepReport.durationMs.toFixed(0)} ms</span>
+                          <span>{(activeStepReport.durationMs ?? 0).toFixed(0)} ms</span>
                         </div>
                         {activeStepReport.error && (
                           <div className="request-error" role="alert">{activeStepReport.error}</div>
                         )}
-                        {activeStepReport.assertions.length > 0 && (
+                        {(activeStepReport.assertions ?? []).length > 0 && (
                           <div className="report-result-section">
                             <strong>Assertions</strong>
-                            {activeStepReport.assertions.map((a) => (
+                            {(activeStepReport.assertions ?? []).map((a) => (
                               <div className="report-check-row" key={a.assertionId}>
                                 <span className={a.passed ? 'check-passed' : 'check-failed'}>{a.passed ? 'PASS' : 'FAIL'}</span>
                                 <span>{a.message}</span>
@@ -1510,10 +1997,10 @@ export function SequencesView({
                             ))}
                           </div>
                         )}
-                        {activeStepReport.extractions.length > 0 && (
+                        {(activeStepReport.extractions ?? []).length > 0 && (
                           <div className="report-result-section">
                             <strong>Extracted variables</strong>
-                            {activeStepReport.extractions.map((e) => (
+                            {(activeStepReport.extractions ?? []).map((e) => (
                               <div className="report-check-row" key={e.extractionId}>
                                 <span className={e.success ? 'check-passed' : 'check-failed'}>{e.success ? 'SET' : 'MISS'}</span>
                                 <code>{`{{${e.variable}}}`}</code>
@@ -1535,8 +2022,9 @@ export function SequencesView({
       {completionModalReport && (
         <SequenceResultModal
           report={completionModalReport}
+          isActive={isActive}
           onClose={() => setCompletionModalReport(null)}
-          onRunAgain={() => { void runSequence(Boolean(completionModalReport.iterations)) }}
+          onRunAgain={() => { void runSequence(Boolean(completionModalReport.iterations && batchReady)) }}
           onViewReports={onOpenReports}
         />
       )}

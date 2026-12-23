@@ -767,6 +767,44 @@ func (wm *WorkspaceManager) AppendHistory(entry HistoryEntry, secrets []string, 
 	return atomicWriteFile(path, append(raw, '\n'), 0o600)
 }
 
+func (wm *WorkspaceManager) AppendHistoryBatch(batch []HistoryEntry, secrets []string, limit int) error {
+	if len(batch) == 0 {
+		return nil
+	}
+	wm.mu.Lock()
+	defer wm.mu.Unlock()
+	path := filepath.Join(wm.activeVaultDirLocked(), "history.json")
+	var existing []HistoryEntry
+	if raw, err := os.ReadFile(path); err == nil {
+		var env storageEnvelope[historyFileData]
+		if json.Unmarshal(raw, &env) == nil && env.Data.Entries != nil {
+			existing = env.Data.Entries
+		}
+	}
+	if limit <= 0 {
+		limit = 100
+	}
+	// Keep newest entries first (batch is chronological, so reverse it)
+	entries := make([]HistoryEntry, 0, limit)
+	for i := len(batch) - 1; i >= 0 && len(entries) < limit; i-- {
+		entries = append(entries, RedactStruct(batch[i], secrets))
+	}
+	for _, old := range existing {
+		if len(entries) >= limit {
+			break
+		}
+		entries = append(entries, old)
+	}
+	raw, err := json.MarshalIndent(storageEnvelope[historyFileData]{
+		Version: currentStorageVersion,
+		Data:    historyFileData{Entries: entries},
+	}, "", "  ")
+	if err != nil {
+		return err
+	}
+	return atomicWriteFile(path, append(raw, '\n'), 0o600)
+}
+
 func (wm *WorkspaceManager) ClearHistory() error {
 	wm.mu.Lock()
 	defer wm.mu.Unlock()
@@ -793,6 +831,19 @@ func (wm *WorkspaceManager) LoadRunReports() ([]RunReport, error) {
 	var env storageEnvelope[reportsFileData]
 	if err := json.Unmarshal(raw, &env); err != nil || env.Data.Reports == nil {
 		return []RunReport{}, nil
+	}
+	for i := range env.Data.Reports {
+		if env.Data.Reports[i].Steps == nil {
+			env.Data.Reports[i].Steps = []StepReport{}
+		}
+		for j := range env.Data.Reports[i].Steps {
+			if env.Data.Reports[i].Steps[j].Assertions == nil {
+				env.Data.Reports[i].Steps[j].Assertions = []AssertionResult{}
+			}
+			if env.Data.Reports[i].Steps[j].Extractions == nil {
+				env.Data.Reports[i].Steps[j].Extractions = []ExtractionResult{}
+			}
+		}
 	}
 	return env.Data.Reports, nil
 }
@@ -868,17 +919,25 @@ func inspectGitFolder(folderPath string) gitInspection {
 		}
 		info.IsEmpty = nonDot == 0
 	}
-	cmd := exec.Command("git", "-C", abs, "rev-parse", "--abbrev-ref", "HEAD")
-	if out, err := cmd.Output(); err == nil {
+	cmd := exec.Command("git", "-C", abs, "symbolic-ref", "--short", "HEAD")
+	hideCmdWindow(cmd)
+	out, err := cmd.Output()
+	if err != nil {
+		fallback := exec.Command("git", "-C", abs, "rev-parse", "--abbrev-ref", "HEAD")
+		hideCmdWindow(fallback)
+		out, err = fallback.Output()
+	}
+	if err == nil {
 		info.IsGitRepo = true
 		info.Branch = strings.TrimSpace(string(out))
-		stCmd := exec.Command("git", "-C", abs, "status", "--porcelain")
+		stCmd := exec.Command("git", "-C", abs, "-c", "core.quotepath=false", "status", "--porcelain=v1", "-uall", "--", ".")
+		hideCmdWindow(stCmd)
 		if stOut, err := stCmd.Output(); err == nil {
-			lines := strings.Split(strings.TrimSpace(string(stOut)), "\n")
-			if len(lines) == 1 && lines[0] == "" {
+			trimmed := strings.TrimRight(strings.ReplaceAll(string(stOut), "\r\n", "\n"), "\n")
+			if trimmed == "" {
 				info.ChangedFiles = 0
 			} else {
-				info.ChangedFiles = len(lines)
+				info.ChangedFiles = len(strings.Split(trimmed, "\n"))
 			}
 		}
 	}
