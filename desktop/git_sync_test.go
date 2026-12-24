@@ -206,7 +206,7 @@ func TestGitSyncPushAndPullRoundTrip(t *testing.T) {
 	if err := os.MkdirAll(bareDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	mustRunGit(t, bareDir, "init", "--bare")
+	mustRunGit(t, bareDir, "init", "--bare", "-b", "main")
 
 	if err := os.MkdirAll(repoA, 0o755); err != nil {
 		t.Fatal(err)
@@ -237,7 +237,7 @@ func TestGitSyncPushAndPullRoundTrip(t *testing.T) {
 		t.Fatalf("GitCommit+Push failed: %+v", resA)
 	}
 
-	mustRunGit(t, tmp, "clone", bareDir, repoB)
+	mustRunGit(t, tmp, "clone", "-b", "main", bareDir, repoB)
 	mustRunGit(t, repoB, "config", "user.name", "Teammate")
 	mustRunGit(t, repoB, "config", "user.email", "teammate@perseid.local")
 
