@@ -2221,6 +2221,18 @@ function renderRequestDocs(request: RequestDefinition, headingLevel: number): st
     lines.push('')
   }
 
+  if (request.examples && request.examples.length > 0) {
+    lines.push('**Response Examples**', '')
+    for (const ex of request.examples) {
+      lines.push(`- **${ex.name || `HTTP ${ex.status}`}** (\`${ex.status}\`)`, '')
+      if (ex.body.trim()) {
+        const trimmed = ex.body.trim()
+        const lang = trimmed.startsWith('{') || trimmed.startsWith('[') ? 'json' : trimmed.startsWith('<') ? 'xml' : ''
+        lines.push(`\`\`\`${lang}`, ex.body, '```', '')
+      }
+    }
+  }
+
   return lines
 }
 

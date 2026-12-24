@@ -1,11 +1,18 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
 import type { Collection, Environment, FileEncodingMode, RequestDefinition } from '../../shared/domain'
 import { parseSequenceDataInput } from '../../shared/data-table'
-import type { SequenceStepProgressEvent } from '../../shared/ipc'
+import type { SequenceLoadProgressEvent, SequenceLoadTestResult, SequenceStepProgressEvent } from '../../shared/ipc'
 import type { Assertion, RunReport, SequenceDefinition, SequenceStep, StepConditionOperator, StepInputPrompt, StepReport } from '../../shared/testing'
 import { HighlightedCode } from './CodeHighlight'
+import { ConfirmDeleteModal, type DeleteConfirmationTarget } from './ConfirmDeleteModal'
 import { SequenceResultModal } from './SequenceResultModal'
-import { createId, createSequence, createSequenceStep, flattenRequests } from './workspace-utils'
+import { cloneSequenceStep, createId, createSequence, createSequenceStep, flattenRequestsWithLocation, type RequestWithLocation } from './workspace-utils'
+
+interface SequenceRunRangeOptions {
+  startStepIndex?: number
+  endStepIndex?: number
+  seedVariables?: Record<string, string>
+}
 
 interface SequencesViewProps {
   sequences: SequenceDefinition[]
@@ -17,9 +24,11 @@ interface SequencesViewProps {
     sequenceId: string,
     runId: string,
     dataRows?: Array<Record<string, string>>,
-    dataFilePath?: string
+    dataFilePath?: string,
+    options?: SequenceRunRangeOptions
   ) => Promise<RunReport>
   onCancel: (runId: string) => void
+  onSaveWorkspace?: () => Promise<unknown>
   onOpenReports?: () => void
   onOpenRequest?: (requestId: string) => void
 }
@@ -378,8 +387,252 @@ function parseJsonInput(value: string): string | number | boolean | null | objec
   }
 }
 
-function requestLabel(request: RequestDefinition): string {
-  return `${request.method} / ${request.name} / ${request.url}`
+function formatRequestLocation(entry: RequestWithLocation): string {
+  return entry.folderPath.length > 0
+    ? `${entry.collectionName} / ${entry.folderPath.join(' / ')}`
+    : entry.collectionName
+}
+
+function DuplicateIcon() {
+  return (
+    <svg
+      width="14"
+      height="14"
+      viewBox="0 0 16 16"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.6"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <rect x="5.5" y="5.5" width="8" height="8" rx="1.25" />
+      <path d="M10.5 5.5V3.75A1.25 1.25 0 0 0 9.25 2.5h-5.5A1.25 1.25 0 0 0 2.5 3.75v5.5A1.25 1.25 0 0 0 3.75 10.5H5.5" />
+    </svg>
+  )
+}
+
+function TrashIcon() {
+  return (
+    <svg
+      width="14"
+      height="14"
+      viewBox="0 0 16 16"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.6"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <path d="M2.5 4.25h11" />
+      <path d="M6 4.25V2.75a.75.75 0 0 1 .75-.75h2.5a.75.75 0 0 1 .75.75v1.5" />
+      <path d="M3.75 4.25l.65 8.5a1.25 1.25 0 0 0 1.25 1.15h4.7a1.25 1.25 0 0 0 1.25-1.15l.65-8.5" />
+      <path d="M6.5 7v4M9.5 7v4" />
+    </svg>
+  )
+}
+
+interface TargetRequestPickerProps {
+  value: string
+  entries: RequestWithLocation[]
+  selectedEntry?: RequestWithLocation
+  onChange: (requestId: string) => void
+}
+
+function TargetRequestPicker({ value, entries, selectedEntry, onChange }: TargetRequestPickerProps) {
+  const [open, setOpen] = useState(false)
+  const [query, setQuery] = useState('')
+  const [highlightIdx, setHighlightIdx] = useState(0)
+  const rootRef = useRef<HTMLDivElement>(null)
+  const searchRef = useRef<HTMLInputElement>(null)
+
+  const filtered = useMemo(() => {
+    const terms = query.trim().toLowerCase().split(/\s+/).filter(Boolean)
+    if (terms.length === 0) return entries
+    return entries.filter((entry) => {
+      const haystack = [
+        entry.collectionName,
+        ...entry.folderPath,
+        entry.request.method,
+        entry.request.name,
+        entry.request.url
+      ]
+        .join(' ')
+        .toLowerCase()
+      return terms.every((term) => haystack.includes(term))
+    })
+  }, [entries, query])
+
+  const grouped = useMemo(() => {
+    const groups: Array<{ collectionId: string; collectionName: string; items: Array<{ entry: RequestWithLocation; flatIndex: number }> }> = []
+    const byId = new Map<string, { collectionId: string; collectionName: string; items: Array<{ entry: RequestWithLocation; flatIndex: number }> }>()
+    filtered.forEach((entry, flatIndex) => {
+      let group = byId.get(entry.collectionId)
+      if (!group) {
+        group = { collectionId: entry.collectionId, collectionName: entry.collectionName, items: [] }
+        byId.set(entry.collectionId, group)
+        groups.push(group)
+      }
+      group.items.push({ entry, flatIndex })
+    })
+    return groups
+  }, [filtered])
+
+  useEffect(() => {
+    if (!open) return
+    setQuery('')
+    const currentIdx = entries.findIndex((entry) => entry.request.id === value)
+    setHighlightIdx(currentIdx >= 0 ? currentIdx : 0)
+    window.setTimeout(() => searchRef.current?.focus(), 0)
+
+    function handlePointerDown(event: MouseEvent) {
+      if (rootRef.current && !rootRef.current.contains(event.target as Node)) {
+        setOpen(false)
+      }
+    }
+    window.addEventListener('mousedown', handlePointerDown)
+    return () => window.removeEventListener('mousedown', handlePointerDown)
+  }, [open, entries, value])
+
+  useEffect(() => {
+    if (highlightIdx >= filtered.length) {
+      setHighlightIdx(0)
+    }
+  }, [filtered.length, highlightIdx])
+
+  function selectRequest(id: string) {
+    onChange(id)
+    setOpen(false)
+  }
+
+  return (
+    <div className="seq-target-picker" ref={rootRef}>
+      <button
+        type="button"
+        id="seq-target-request"
+        className={`seq-target-trigger ${open ? 'is-open' : ''}`}
+        aria-haspopup="listbox"
+        aria-expanded={open}
+        onClick={() => setOpen((cur) => !cur)}
+      >
+        {selectedEntry ? (
+          <div className="seq-target-trigger-main">
+            <span className={`method-badge method-${selectedEntry.request.method.toLowerCase()}`}>
+              {selectedEntry.request.method}
+            </span>
+            <div className="seq-target-trigger-text">
+              <strong>{selectedEntry.request.name || 'Untitled request'}</strong>
+              <small>{selectedEntry.request.url || 'No URL'}</small>
+            </div>
+          </div>
+        ) : (
+          <div className="seq-target-trigger-main">
+            <span className="method-badge method-delete">MISS</span>
+            <div className="seq-target-trigger-text">
+              <strong>Missing request</strong>
+              <small>Choose a saved request</small>
+            </div>
+          </div>
+        )}
+        <span className="seq-target-caret" aria-hidden="true">{open ? '▴' : '▾'}</span>
+      </button>
+
+      {open && (
+        <div
+          className="seq-target-popover"
+          onKeyDown={(event) => {
+            if (event.key === 'Escape') {
+              event.preventDefault()
+              setOpen(false)
+            } else if (event.key === 'ArrowDown') {
+              event.preventDefault()
+              if (filtered.length > 0) setHighlightIdx((idx) => (idx + 1) % filtered.length)
+            } else if (event.key === 'ArrowUp') {
+              event.preventDefault()
+              if (filtered.length > 0) setHighlightIdx((idx) => (idx - 1 + filtered.length) % filtered.length)
+            } else if (event.key === 'Enter' && filtered[highlightIdx]) {
+              event.preventDefault()
+              selectRequest(filtered[highlightIdx].request.id)
+            }
+          }}
+        >
+          <div className="seq-target-search-wrap">
+            <input
+              ref={searchRef}
+              aria-label="Search target requests"
+              placeholder="Search collection, folder, method, name, or URL…"
+              value={query}
+              onChange={(event) => {
+                setQuery(event.target.value)
+                setHighlightIdx(0)
+              }}
+            />
+          </div>
+          <div className="seq-target-options" role="listbox" aria-label="Available requests">
+            {grouped.length === 0 ? (
+              <div className="seq-target-empty">No requests match &ldquo;{query}&rdquo;.</div>
+            ) : (
+              grouped.map((group) => (
+                <div className="seq-target-group" key={group.collectionId}>
+                  <div className="seq-target-group-label">
+                    <span>{group.collectionName}</span>
+                    <small>{group.items.length}</small>
+                  </div>
+                  {group.items.map(({ entry, flatIndex }) => {
+                    const isSelected = entry.request.id === value
+                    const isHighlighted = flatIndex === highlightIdx
+                    return (
+                      <button
+                        type="button"
+                        role="option"
+                        aria-selected={isSelected}
+                        key={entry.request.id}
+                        className={`seq-target-option ${isSelected ? 'is-selected' : ''} ${isHighlighted ? 'is-highlighted' : ''}`}
+                        onMouseEnter={() => setHighlightIdx(flatIndex)}
+                        onClick={() => selectRequest(entry.request.id)}
+                      >
+                        <span className={`method-badge method-${entry.request.method.toLowerCase()}`}>
+                          {entry.request.method}
+                        </span>
+                        <div className="seq-target-option-text">
+                          <div className="seq-target-option-row">
+                            <strong>{entry.request.name || 'Untitled request'}</strong>
+                            {entry.folderPath.length > 0 && (
+                              <span className="seq-target-folder-tag">{entry.folderPath.join(' / ')}</span>
+                            )}
+                          </div>
+                          <small>{entry.request.url || 'No URL'}</small>
+                        </div>
+                      </button>
+                    )
+                  })}
+                </div>
+              ))
+            )}
+          </div>
+        </div>
+      )}
+    </div>
+  )
+}
+
+const SEQ_INSPECTOR_WIDTH_KEY = 'perseid-seq-inspector-width'
+const DEFAULT_INSPECTOR_WIDTH = 400
+const MIN_INSPECTOR_WIDTH = 320
+const MAX_INSPECTOR_WIDTH = 680
+
+function loadInspectorWidth(): number {
+  if (typeof window === 'undefined') return DEFAULT_INSPECTOR_WIDTH
+  try {
+    const raw = Number(window.localStorage.getItem(SEQ_INSPECTOR_WIDTH_KEY))
+    if (Number.isFinite(raw) && raw >= MIN_INSPECTOR_WIDTH && raw <= MAX_INSPECTOR_WIDTH) {
+      return raw
+    }
+  } catch {
+    // Ignore storage read errors
+  }
+  return DEFAULT_INSPECTOR_WIDTH
 }
 
 function PhaseIcon({ state }: { state: LiveStepState }) {
@@ -449,6 +702,7 @@ export function SequencesView({
   onChange,
   onRun,
   onCancel,
+  onSaveWorkspace,
   onOpenReports,
   onOpenRequest
 }: SequencesViewProps) {
@@ -465,10 +719,33 @@ export function SequencesView({
   const [completionModalReport, setCompletionModalReport] = useState<RunReport | null>(null)
   const [runError, setRunError] = useState<string | null>(null)
   const [showDataDrawer, setShowDataDrawer] = useState(false)
+  const [showLoadDrawer, setShowLoadDrawer] = useState(false)
+  const [loadConcurrency, setLoadConcurrency] = useState(5)
+  const [loadIterations, setLoadIterations] = useState(25)
+  const [loadThinkMs, setLoadThinkMs] = useState(0)
+  const [loadRunning, setLoadRunning] = useState(false)
+  const [loadRunId, setLoadRunId] = useState<string | null>(null)
+  const [loadProgress, setLoadProgress] = useState<SequenceLoadProgressEvent | null>(null)
+  const [loadResult, setLoadResult] = useState<SequenceLoadTestResult | null>(null)
+  const [loadCopied, setLoadCopied] = useState(false)
   const [dataBySequence, setDataBySequence] = useState<Record<string, SequenceDataDraft>>(() => loadStoredDataDrafts())
   const [dataFileError, setDataFileError] = useState<string | null>(null)
   const [loadingDataFile, setLoadingDataFile] = useState(false)
+  const [pendingDelete, setPendingDelete] = useState<DeleteConfirmationTarget | null>(null)
+  const [inspectorWidth, setInspectorWidth] = useState<number>(() => loadInspectorWidth())
+  const [resizingInspector, setResizingInspector] = useState(false)
+  const [varFilter, setVarFilter] = useState('')
+  const [copiedVarKey, setCopiedVarKey] = useState<string | null>(null)
   const dataFileInputRef = useRef<HTMLInputElement | null>(null)
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return
+    try {
+      window.localStorage.setItem(SEQ_INSPECTOR_WIDTH_KEY, String(inspectorWidth))
+    } catch {
+      // Ignore storage write errors
+    }
+  }, [inspectorWidth])
 
   useEffect(() => {
     if (sequences.length === 0) {
@@ -572,11 +849,20 @@ export function SequencesView({
     dataFileInputRef.current?.click()
   }
 
-  const requests = flattenRequests(collections)
+  const requestEntries = useMemo(() => flattenRequestsWithLocation(collections), [collections])
+  const requests = useMemo(() => requestEntries.map((entry) => entry.request), [requestEntries])
   const selected = sequences.find((sequence) => sequence.id === selectedId)
-  const requestById = new Map(requests.map((request) => [request.id, request]))
+  const requestEntryById = useMemo(
+    () => new Map(requestEntries.map((entry) => [entry.request.id, entry])),
+    [requestEntries]
+  )
+  const requestById = useMemo(
+    () => new Map(requestEntries.map((entry) => [entry.request.id, entry.request])),
+    [requestEntries]
+  )
   const activeStepIndex = selected ? selected.steps.findIndex((step) => step.id === activeStepId) : -1
   const activeStep = activeStepIndex >= 0 && selected ? selected.steps[activeStepIndex] : null
+  const activeRequestEntry = activeStep ? requestEntryById.get(activeStep.requestId) : undefined
   const activeStepReport: StepReport | undefined = activeStep
     ? [...(lastReport?.steps ?? [])].reverse().find((entry) => entry.stepId === activeStep.id)
     : undefined
@@ -614,6 +900,68 @@ export function SequencesView({
     })
     return unsubscribe
   }, [runId])
+
+  useEffect(() => {
+    if (!window.perseid?.onSequenceLoadProgress) return
+    const unsubscribe = window.perseid.onSequenceLoadProgress((ev) => {
+      if (!loadRunId || ev.runId !== loadRunId) return
+      setLoadProgress(ev)
+    })
+    return unsubscribe
+  }, [loadRunId])
+
+  async function runLoadBenchmark() {
+    if (!selected || selected.steps.length === 0 || loadRunning || running) return
+    if (!window.perseid?.runSequenceLoadTest) {
+      setRunError('Load benchmark runner requires the Perseid desktop app.')
+      return
+    }
+    const id = createId()
+    setLoadRunId(id)
+    setLoadRunning(true)
+    setRunError(null)
+    setLoadProgress(null)
+    setLoadResult(null)
+    try {
+      if (onSaveWorkspace) {
+        await onSaveWorkspace()
+      }
+      const res = await window.perseid.runSequenceLoadTest({
+        runId: id,
+        sequenceId: selected.id,
+        concurrency: loadConcurrency,
+        iterations: loadIterations,
+        thinkTimeMs: loadThinkMs
+      })
+      setLoadResult(res)
+    } catch (reason) {
+      setRunError(reason instanceof Error ? reason.message : 'Unable to run load test.')
+    } finally {
+      setLoadRunId(null)
+      setLoadRunning(false)
+    }
+  }
+
+  function copyLoadMarkdown() {
+    if (!loadResult || typeof navigator === 'undefined' || !navigator.clipboard) return
+    const lines = [
+      `# Load Benchmark: ${loadResult.sequenceName}`,
+      '',
+      `- **Concurrency:** ${loadResult.concurrency} VUs | **Runs:** ${loadResult.completedIterations}/${loadResult.iterations} | **Duration:** ${loadResult.durationMs} ms`,
+      `- **RPS:** ${loadResult.rps} req/s | **Requests:** ${loadResult.totalRequests} | **Error rate:** ${loadResult.errorRate}%`,
+      `- **Latency:** min ${loadResult.minMs} ms · avg ${loadResult.avgMs} ms · **p50 ${loadResult.p50Ms} ms** · **p95 ${loadResult.p95Ms} ms** · **p99 ${loadResult.p99Ms} ms** · max ${loadResult.maxMs} ms`,
+      '',
+      '| Step | Reqs | Errors | Avg | p50 | p95 | p99 | Max |',
+      '| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |',
+      ...loadResult.steps.map(
+        (s) => `| ${s.method ? `${s.method} ` : ''}${s.requestName} | ${s.count} | ${s.failed} (${s.errorRate}%) | ${s.avgMs} ms | ${s.p50Ms} ms | ${s.p95Ms} ms | ${s.p99Ms} ms | ${s.maxMs} ms |`
+      )
+    ]
+    void navigator.clipboard.writeText(lines.join('\n')).then(() => {
+      setLoadCopied(true)
+      window.setTimeout(() => setLoadCopied(false), 1400)
+    })
+  }
 
   function addSequence() {
     const sequence = createSequence()
@@ -655,46 +1003,138 @@ export function SequencesView({
     setInspectorTab('general')
   }
 
-  async function runSequence(useDataBatch = false) {
+  function duplicateStep(index: number) {
+    if (!selected) return
+    const source = selected.steps[index]
+    if (!source) return
+    const copy = cloneSequenceStep(source)
+    editSequence((sequence) => {
+      sequence.steps.splice(index + 1, 0, copy)
+    })
+    setActiveStepId(copy.id)
+  }
+
+  function collectSeedVariablesBefore(stepIndex: number): Record<string, string> {
+    if (!selected || !lastReport || stepIndex <= 0) return {}
+    const priorStepIds = new Set(selected.steps.slice(0, stepIndex).map((entry) => entry.id))
+    const seed: Record<string, string> = {}
+    for (const stepReport of lastReport.steps ?? []) {
+      if (!priorStepIds.has(stepReport.stepId)) continue
+      for (const ext of stepReport.extractions ?? []) {
+        if (!ext.success || ext.redacted || ext.value === undefined) continue
+        seed[ext.variable] = typeof ext.value === 'string'
+          ? ext.value
+          : ext.value === null
+            ? ''
+            : JSON.stringify(ext.value)
+      }
+    }
+    return seed
+  }
+
+  async function runSequence(
+    useDataBatch = false,
+    range?: { startStepIndex: number; endStepIndex?: number }
+  ) {
     if (!selected || selected.steps.length === 0 || running) return
-    const filePath = useDataBatch ? loadedDataFile?.filePath : undefined
-    const rows = useDataBatch && !filePath ? parsedData.table?.rows : undefined
-    if (useDataBatch && !filePath && (!rows || rows.length === 0)) {
+    const isPartialRun = Boolean(range)
+    const filePath = !isPartialRun && useDataBatch ? loadedDataFile?.filePath : undefined
+    const rows = !isPartialRun && useDataBatch && !filePath ? parsedData.table?.rows : undefined
+    if (!isPartialRun && useDataBatch && !filePath && (!rows || rows.length === 0)) {
       setRunError(batchError ?? 'Provide at least one CSV or JSON row to run a data batch.')
       return
     }
     const id = createId()
-    const initialStates: Record<string, LiveStepState> = {}
-    for (const step of selected.steps) {
-      initialStates[step.id] = { phase: 'idle' }
-    }
+    const seedVariables = range ? collectSeedVariablesBefore(range.startStepIndex) : undefined
+    const initialStates: Record<string, LiveStepState> = isPartialRun ? { ...liveSteps } : {}
+    selected.steps.forEach((step, idx) => {
+      const inRange =
+        !range ||
+        (idx >= range.startStepIndex && (range.endStepIndex === undefined || idx <= range.endStepIndex))
+      if (inRange) {
+        initialStates[step.id] = { phase: 'idle' }
+      }
+    })
     setRunId(id)
     setRunning(true)
     setRunError(null)
-    setLastReport(null)
+    if (!isPartialRun) {
+      setLastReport(null)
+    }
     setCompletionModalReport(null)
     setLiveSteps(initialStates)
-    setLiveBanner(
-      useDataBatch
+    const rangeLabel = range
+      ? range.endStepIndex === range.startStepIndex
+        ? `Running step ${range.startStepIndex + 1}…`
+        : `Running from step ${range.startStepIndex + 1} of ${selected.steps.length}…`
+      : useDataBatch
         ? `Starting batch run (${batchRowCount.toLocaleString()} rows × ${selected.steps.length} steps)…`
         : `Starting sequence (${selected.steps.length} steps)…`
-    )
+    setLiveBanner(rangeLabel)
 
     try {
-      const report = await onRun(selected.id, id, rows, filePath)
-      setLastReport(report)
-      const finalStates: Record<string, LiveStepState> = {}
-      for (const stepReport of report.steps ?? []) {
-        finalStates[stepReport.stepId] = {
-          phase: stepReport.status,
-          attempt: stepReport.attempts,
-          durationMs: stepReport.durationMs,
-          httpStatus: stepReport.response?.status,
-          error: stepReport.error
+      const runOptions: SequenceRunRangeOptions | undefined = range
+        ? {
+            startStepIndex: range.startStepIndex,
+            ...(range.endStepIndex !== undefined ? { endStepIndex: range.endStepIndex } : {}),
+            ...(seedVariables && Object.keys(seedVariables).length > 0 ? { seedVariables } : {})
+          }
+        : undefined
+      const report = await onRun(selected.id, id, rows, filePath, runOptions)
+      if (isPartialRun && range) {
+        setLastReport((prev) => {
+          if (!prev) return report
+          const updatedById = new Map<string, StepReport>()
+          for (const prevStep of prev.steps ?? []) {
+            updatedById.set(prevStep.stepId, prevStep)
+          }
+          selected.steps.forEach((step, idx) => {
+            const inRange = idx >= range.startStepIndex && (range.endStepIndex === undefined || idx <= range.endStepIndex)
+            if (!inRange) return
+            const nextStep = (report.steps ?? []).find((entry) => entry.stepId === step.id)
+            if (nextStep) updatedById.set(step.id, nextStep)
+          })
+          return {
+            ...report,
+            steps: selected.steps
+              .map((step) => updatedById.get(step.id))
+              .filter((entry): entry is StepReport => Boolean(entry))
+          }
+        })
+        setLiveSteps((prev) => {
+          const merged = { ...prev }
+          selected.steps.forEach((step, idx) => {
+            const inRange = idx >= range.startStepIndex && (range.endStepIndex === undefined || idx <= range.endStepIndex)
+            if (!inRange) return
+            const stepReport = (report.steps ?? []).find((entry) => entry.stepId === step.id)
+            if (stepReport) {
+              merged[stepReport.stepId] = {
+                phase: stepReport.status,
+                attempt: stepReport.attempts,
+                durationMs: stepReport.durationMs,
+                httpStatus: stepReport.response?.status,
+                error: stepReport.error
+              }
+            }
+          })
+          return merged
+        })
+        setInspectorTab('result')
+      } else {
+        setLastReport(report)
+        const finalStates: Record<string, LiveStepState> = {}
+        for (const stepReport of report.steps ?? []) {
+          finalStates[stepReport.stepId] = {
+            phase: stepReport.status,
+            attempt: stepReport.attempts,
+            durationMs: stepReport.durationMs,
+            httpStatus: stepReport.response?.status,
+            error: stepReport.error
+          }
         }
+        setLiveSteps(finalStates)
+        setCompletionModalReport(report)
       }
-      setLiveSteps(finalStates)
-      setCompletionModalReport(report)
     } catch (error) {
       setRunError(error instanceof Error ? error.message : 'Unable to run sequence.')
     } finally {
@@ -702,6 +1142,23 @@ export function SequencesView({
       setRunning(false)
       setLiveBanner(null)
     }
+  }
+
+  function confirmDeleteSequence(target: DeleteConfirmationTarget) {
+    setPendingDelete(null)
+    const deletedId = target.id
+    onChange((draft) => {
+      const index = draft.findIndex((entry) => entry.id === deletedId)
+      if (index >= 0) draft.splice(index, 1)
+    })
+    setDataBySequence((prev) => {
+      if (!(deletedId in prev)) return prev
+      const { [deletedId]: _removed, ...rest } = prev
+      return rest
+    })
+    setSelectedId(null)
+    setActiveStepId(null)
+    setLastReport(null)
   }
 
   function stepState(stepId: string): LiveStepState {
@@ -829,7 +1286,10 @@ export function SequencesView({
                     type="button"
                     className="button button-small button-secondary"
                     aria-expanded={showDataDrawer}
-                    onClick={() => setShowDataDrawer((current) => !current)}
+                    onClick={() => {
+                      setShowDataDrawer((current) => !current)
+                      setShowLoadDrawer(false)
+                    }}
                   >
                     {batchReady ? `Data (${batchRowCount.toLocaleString()})` : 'Data run'}
                   </button>
@@ -848,6 +1308,19 @@ export function SequencesView({
                 </div>
                 <button
                   type="button"
+                  className={`button button-small ${showLoadDrawer || loadRunning ? '' : 'button-secondary'}`}
+                  aria-expanded={showLoadDrawer}
+                  onClick={() => {
+                    setShowLoadDrawer((current) => !current)
+                    setShowDataDrawer(false)
+                  }}
+                >
+                  {loadRunning && loadProgress
+                    ? `Load (${loadProgress.completedIterations}/${loadProgress.totalIterations})`
+                    : 'Load test'}
+                </button>
+                <button
+                  type="button"
                   className="button button-small button-secondary"
                   disabled={requests.length === 0}
                   onClick={addStep}
@@ -858,20 +1331,15 @@ export function SequencesView({
                   type="button"
                   className="button button-small button-danger"
                   onClick={() => {
-                    if (!window.confirm(`Delete sequence “${selected.name}”?`)) return
-                    const deletedId = selected.id
-                    onChange((draft) => {
-                      const index = draft.findIndex((entry) => entry.id === deletedId)
-                      if (index >= 0) draft.splice(index, 1)
+                    const stepCount = selected.steps.length
+                    setPendingDelete({
+                      kind: 'sequence',
+                      id: selected.id,
+                      name: selected.name,
+                      detail: stepCount > 0
+                        ? `This will permanently remove this sequence and its ${stepCount} ${stepCount === 1 ? 'step' : 'steps'} (saved requests in Collections are not affected).`
+                        : 'This empty sequence will be permanently removed from your workspace.'
                     })
-                    setDataBySequence((prev) => {
-                      if (!(deletedId in prev)) return prev
-                      const { [deletedId]: _removed, ...rest } = prev
-                      return rest
-                    })
-                    setSelectedId(null)
-                    setActiveStepId(null)
-                    setLastReport(null)
                   }}
                 >
                   Delete
@@ -1026,11 +1494,211 @@ export function SequencesView({
               </section>
             )}
 
+            {showLoadDrawer && (
+              <section className="seq-load-drawer" aria-label="Mini load benchmark runner">
+                <div className="seq-load-head">
+                  <div>
+                    <strong>Mini Load / Benchmark Runner</strong>
+                    <small>Run this sequence concurrently with Go goroutines and measure RPS, error rate, and p50/p95/p99 latency.</small>
+                  </div>
+                  <div className="seq-load-controls">
+                    <label className="seq-load-field">
+                      <span>Virtual users</span>
+                      <input
+                        type="number"
+                        min={1}
+                        max={50}
+                        value={loadConcurrency}
+                        disabled={loadRunning}
+                        onChange={(event) => {
+                          const v = event.target.valueAsNumber
+                          if (!Number.isNaN(v)) setLoadConcurrency(Math.max(1, Math.min(50, Math.round(v))))
+                        }}
+                      />
+                    </label>
+                    <label className="seq-load-field">
+                      <span>Total runs</span>
+                      <input
+                        type="number"
+                        min={1}
+                        max={1000}
+                        value={loadIterations}
+                        disabled={loadRunning}
+                        onChange={(event) => {
+                          const v = event.target.valueAsNumber
+                          if (!Number.isNaN(v)) setLoadIterations(Math.max(1, Math.min(1000, Math.round(v))))
+                        }}
+                      />
+                    </label>
+                    <label className="seq-load-field">
+                      <span>Think (ms)</span>
+                      <input
+                        type="number"
+                        min={0}
+                        max={10000}
+                        step={50}
+                        value={loadThinkMs}
+                        disabled={loadRunning}
+                        onChange={(event) => {
+                          const v = event.target.valueAsNumber
+                          if (!Number.isNaN(v)) setLoadThinkMs(Math.max(0, Math.min(10000, Math.round(v))))
+                        }}
+                      />
+                    </label>
+                    {loadRunning ? (
+                      <button
+                        type="button"
+                        className="button button-small button-danger"
+                        onClick={() => loadRunId && onCancel(loadRunId)}
+                      >
+                        Stop
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        className="button button-small"
+                        disabled={running || selected.steps.length === 0}
+                        onClick={() => { void runLoadBenchmark() }}
+                      >
+                        Run benchmark
+                      </button>
+                    )}
+                    {loadResult && !loadRunning && (
+                      <button
+                        type="button"
+                        className="button button-small button-secondary"
+                        onClick={copyLoadMarkdown}
+                      >
+                        {loadCopied ? 'Copied MD' : 'Copy Markdown'}
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                {loadRunning && loadProgress && (
+                  <div className="seq-load-progress-wrap" role="status">
+                    <div className="seq-load-progress-bar">
+                      <div
+                        className="seq-load-progress-fill"
+                        style={{
+                          width: `${Math.min(100, Math.round((loadProgress.completedIterations / Math.max(1, loadProgress.totalIterations)) * 100))}%`
+                        }}
+                      />
+                    </div>
+                    <div className="seq-load-progress-stats">
+                      <span>{loadProgress.completedIterations} / {loadProgress.totalIterations} runs</span>
+                      <span>{loadProgress.currentRps} req/s</span>
+                      <span>p50 {loadProgress.p50Ms} ms · p95 {loadProgress.p95Ms} ms · p99 {loadProgress.p99Ms} ms</span>
+                      <span>{loadProgress.failedRequests} errors</span>
+                    </div>
+                  </div>
+                )}
+
+                {loadResult && !loadRunning && (
+                  <div className="seq-load-results">
+                    <div className="seq-load-kpis">
+                      <div className="seq-load-kpi">
+                        <small>Throughput</small>
+                        <strong>{loadResult.rps} <span className="kpi-unit">req/s</span></strong>
+                      </div>
+                      <div className="seq-load-kpi">
+                        <small>p50 latency</small>
+                        <strong>{loadResult.p50Ms} <span className="kpi-unit">ms</span></strong>
+                      </div>
+                      <div className="seq-load-kpi">
+                        <small>p95 latency</small>
+                        <strong>{loadResult.p95Ms} <span className="kpi-unit">ms</span></strong>
+                      </div>
+                      <div className="seq-load-kpi">
+                        <small>p99 latency</small>
+                        <strong>{loadResult.p99Ms} <span className="kpi-unit">ms</span></strong>
+                      </div>
+                      <div className="seq-load-kpi">
+                        <small>Avg / Max</small>
+                        <strong>{loadResult.avgMs} / {loadResult.maxMs} <span className="kpi-unit">ms</span></strong>
+                      </div>
+                      <div className={`seq-load-kpi ${loadResult.errorRate > 0 ? 'is-bad' : 'is-ok'}`}>
+                        <small>Error rate</small>
+                        <strong>{loadResult.errorRate}% <span className="kpi-unit">({loadResult.failedRequests}/{loadResult.totalRequests})</span></strong>
+                      </div>
+                    </div>
+
+                    {loadResult.histogram.length > 0 && (
+                      <div className="seq-load-histogram">
+                        {(() => {
+                          const peak = Math.max(1, ...loadResult.histogram.map((b) => b.count))
+                          return loadResult.histogram.map((bucket) => (
+                            <div className="seq-hist-row" key={bucket.label}>
+                              <span className="seq-hist-label">{bucket.label}</span>
+                              <div className="seq-hist-track">
+                                <div className="seq-hist-bar" style={{ width: `${Math.round((bucket.count / peak) * 100)}%` }} />
+                              </div>
+                              <span className="seq-hist-count">{bucket.count}</span>
+                            </div>
+                          ))
+                        })()}
+                      </div>
+                    )}
+
+                    {loadResult.steps.length > 0 && (
+                      <div className="seq-load-table-wrap">
+                        <table className="seq-load-table">
+                          <thead>
+                            <tr>
+                              <th>Step</th>
+                              <th>Reqs</th>
+                              <th>Errors</th>
+                              <th>Avg</th>
+                              <th>p50</th>
+                              <th>p95</th>
+                              <th>p99</th>
+                              <th>Max</th>
+                            </tr>
+                          </thead>
+                          <tbody>
+                            {loadResult.steps.map((st) => (
+                              <tr key={st.stepId}>
+                                <td>
+                                  {st.method && <span className={`method-badge method-${st.method.toLowerCase()}`}>{st.method}</span>}{' '}
+                                  {st.requestName}
+                                </td>
+                                <td>{st.count}</td>
+                                <td className={st.failed > 0 ? 'check-failed' : ''}>{st.failed} ({st.errorRate}%)</td>
+                                <td>{st.avgMs} ms</td>
+                                <td>{st.p50Ms} ms</td>
+                                <td>{st.p95Ms} ms</td>
+                                <td>{st.p99Ms} ms</td>
+                                <td>{st.maxMs} ms</td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+                    )}
+
+                    {loadResult.sampleErrors.length > 0 && (
+                      <div className="seq-load-errors">
+                        <strong>Sample errors</strong>
+                        <ul>
+                          {loadResult.sampleErrors.map((errMsg, idx) => (
+                            <li key={idx}>{errMsg}</li>
+                          ))}
+                        </ul>
+                      </div>
+                    )}
+                  </div>
+                )}
+              </section>
+            )}
+
             {runError && (
               <div className="request-error seq-banner-error" role="alert">{runError}</div>
             )}
 
-            <div className={`seq-workspace-body ${activeStep ? 'has-inspector' : ''}`}>
+            <div
+              className={`seq-workspace-body ${activeStep ? 'has-inspector' : ''} ${resizingInspector ? 'is-resizing' : ''}`}
+              style={activeStep ? ({ '--seq-inspector-width': `${inspectorWidth}px` } as CSSProperties) : undefined}
+            >
               <div className="seq-canvas" aria-label="Sequence workflow diagram">
                 {requests.length === 0 ? (
                   <div className="empty-state">
@@ -1062,7 +1730,7 @@ export function SequencesView({
                           <button
                             type="button"
                             draggable={!running}
-                            className={`seq-node is-${state.phase} ${isSelected ? 'is-selected' : ''} ${dropStepId === step.id ? 'is-drop-target' : ''}`}
+                            className={`seq-node is-${state.phase} ${step.disabled ? 'is-disabled' : ''} ${isSelected ? 'is-selected' : ''} ${dropStepId === step.id ? 'is-drop-target' : ''}`}
                             aria-pressed={isSelected}
                             onDragStart={(event) => {
                               setDragStepId(step.id)
@@ -1121,6 +1789,7 @@ export function SequencesView({
                             <div className="seq-node-url">{request?.url || 'Click to pick request'}</div>
 
                             <div className="seq-node-chips">
+                              {step.disabled && <span className="seq-chip is-disabled-tag">disabled</span>}
                               {(step.delayMs ?? 0) > 0 && <span className="seq-chip is-info">wait {step.delayMs}ms</span>}
                               {step.poll?.enabled ? (
                                 <span className="seq-chip is-info">poll ×{step.poll.maxAttempts}</span>
@@ -1133,7 +1802,7 @@ export function SequencesView({
                               {filePromptCount > 0 && <span className="seq-chip is-warn">{filePromptCount} file</span>}
                               {extractCount > 0 && <span className="seq-chip">{extractCount} var</span>}
                               {assertCount > 0 && <span className="seq-chip">{assertCount} check</span>}
-                              {promptCount === 0 && extractCount === 0 && assertCount === 0 && !(step.delayMs ?? 0) && !(step.retryCount ?? 0) && !step.poll?.enabled && !step.runIf?.variable.trim() && !step.continueOnFailure && (
+                              {!step.disabled && promptCount === 0 && extractCount === 0 && assertCount === 0 && !(step.delayMs ?? 0) && !(step.retryCount ?? 0) && !step.poll?.enabled && !step.runIf?.variable.trim() && !step.continueOnFailure && (
                                 <span className="seq-chip is-subtle">Click to edit</span>
                               )}
                             </div>
@@ -1168,12 +1837,44 @@ export function SequencesView({
 
               {activeStep && (
                 <aside className="seq-inspector" aria-label="Step detail inspector">
+                  <div
+                    className="pane-resizer pane-resizer-left"
+                    role="separator"
+                    aria-orientation="vertical"
+                    aria-label="Resize step inspector drawer"
+                    title="Drag to resize · Double-click to reset"
+                    onDoubleClick={() => setInspectorWidth(DEFAULT_INSPECTOR_WIDTH)}
+                    onPointerDown={(event) => {
+                      event.preventDefault()
+                      const startX = event.clientX
+                      const startWidth = inspectorWidth
+                      setResizingInspector(true)
+                      const target = event.currentTarget
+                      target.setPointerCapture(event.pointerId)
+                      const onMove = (moveEvent: PointerEvent) => {
+                        const delta = startX - moveEvent.clientX
+                        const next = Math.max(MIN_INSPECTOR_WIDTH, Math.min(MAX_INSPECTOR_WIDTH, Math.round(startWidth + delta)))
+                        setInspectorWidth(next)
+                      }
+                      const onUp = () => {
+                        setResizingInspector(false)
+                        target.removeEventListener('pointermove', onMove)
+                        target.removeEventListener('pointerup', onUp)
+                        target.removeEventListener('pointercancel', onUp)
+                      }
+                      target.addEventListener('pointermove', onMove)
+                      target.addEventListener('pointerup', onUp)
+                      target.addEventListener('pointercancel', onUp)
+                    }}
+                  />
                   <div className="seq-inspector-head">
                     <div className="seq-inspector-title">
                       <span className="seq-node-index">{String(activeStepIndex + 1).padStart(2, '0')}</span>
-                      <strong>{requestById.get(activeStep.requestId)?.name ?? 'Step details'}</strong>
+                      <strong title={requestById.get(activeStep.requestId)?.name ?? 'Step details'}>
+                        {requestById.get(activeStep.requestId)?.name ?? 'Step details'}
+                      </strong>
                     </div>
-                    <div className="button-row">
+                    <div className="seq-inspector-actions">
                       <button
                         type="button"
                         className="icon-button"
@@ -1207,14 +1908,23 @@ export function SequencesView({
                       <button
                         type="button"
                         className="icon-button"
+                        aria-label="Duplicate step"
+                        title="Duplicate step"
+                        onClick={() => duplicateStep(activeStepIndex)}
+                      >
+                        <DuplicateIcon />
+                      </button>
+                      <button
+                        type="button"
+                        className="icon-button icon-button-danger"
                         aria-label="Remove step"
-                        title="Remove step"
+                        title="Delete step"
                         onClick={() => {
                           editSequence((sequence) => { sequence.steps.splice(activeStepIndex, 1) })
                           setActiveStepId(null)
                         }}
                       >
-                        ×
+                        <TrashIcon />
                       </button>
                       <button
                         type="button"
@@ -1222,6 +1932,52 @@ export function SequencesView({
                         onClick={() => setActiveStepId(null)}
                       >
                         Close
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="seq-inspector-runbar">
+                    <label className="seq-step-enable-toggle" title="Toggle whether this step runs during sequence execution">
+                      <input
+                        type="checkbox"
+                        checked={!activeStep.disabled}
+                        onChange={(event) => {
+                          const enabled = event.target.checked
+                          editStep(activeStep.id, (draft) => {
+                            if (enabled) delete draft.disabled
+                            else draft.disabled = true
+                          })
+                        }}
+                      />
+                      <span>{activeStep.disabled ? 'Disabled' : 'Enabled'}</span>
+                    </label>
+                    <div className="seq-inspector-runbar-actions">
+                      <button
+                        type="button"
+                        className="button button-small button-secondary"
+                        disabled={running || Boolean(activeStep.disabled)}
+                        title="Run only this step (reusing extracted variables from previous steps if available)"
+                        onClick={() => {
+                          void runSequence(false, {
+                            startStepIndex: activeStepIndex,
+                            endStepIndex: activeStepIndex
+                          })
+                        }}
+                      >
+                        ▶ Run step
+                      </button>
+                      <button
+                        type="button"
+                        className="button button-small button-secondary"
+                        disabled={running}
+                        title="Run from this step to the end of the sequence"
+                        onClick={() => {
+                          void runSequence(false, {
+                            startStepIndex: activeStepIndex
+                          })
+                        }}
+                      >
+                        ▶▶ From here
                       </button>
                     </div>
                   </div>
@@ -1250,20 +2006,25 @@ export function SequencesView({
                   <div className="seq-inspector-body">
                     {inspectorTab === 'general' && (
                       <div className="seq-inspector-section">
-                        <label className="field">
-                          <span>Target request</span>
-                          <select
-                            value={activeStep.requestId}
-                            onChange={(event) => editStep(activeStep.id, (draft) => { draft.requestId = event.target.value })}
-                          >
-                            {!requestById.get(activeStep.requestId) && (
-                              <option value={activeStep.requestId}>Missing request</option>
+                        <div className="field">
+                          <div className="seq-target-head">
+                            <label htmlFor="seq-target-request">Target request</label>
+                            {activeRequestEntry && (
+                              <span
+                                className="seq-collection-badge"
+                                title={`Collection: ${formatRequestLocation(activeRequestEntry)}`}
+                              >
+                                {formatRequestLocation(activeRequestEntry)}
+                              </span>
                             )}
-                            {requests.map((entry) => (
-                              <option value={entry.id} key={entry.id}>{requestLabel(entry)}</option>
-                            ))}
-                          </select>
-                        </label>
+                          </div>
+                          <TargetRequestPicker
+                            value={activeStep.requestId}
+                            entries={requestEntries}
+                            selectedEntry={activeRequestEntry}
+                            onChange={(nextRequestId) => editStep(activeStep.id, (draft) => { draft.requestId = nextRequestId })}
+                          />
+                        </div>
 
                         {requestById.get(activeStep.requestId) && (
                           <StepRequestBodyPreview
@@ -1671,13 +2432,14 @@ export function SequencesView({
                                   )}
                                   <button
                                     type="button"
-                                    className="icon-button"
+                                    className="icon-button icon-button-danger"
                                     aria-label="Remove pop-up input"
+                                    title="Delete pop-up input"
                                     onClick={() => editStep(activeStep.id, (draft) => {
                                       draft.prompts = (draft.prompts ?? []).filter((entry) => entry.id !== prompt.id)
                                     })}
                                   >
-                                    ×
+                                    <TrashIcon />
                                   </button>
                                 </div>
                               </div>
@@ -1770,13 +2532,14 @@ export function SequencesView({
                               </label>
                               <button
                                 type="button"
-                                className="icon-button"
+                                className="icon-button icon-button-danger"
                                 aria-label="Remove extraction"
+                                title="Delete extraction"
                                 onClick={() => editStep(activeStep.id, (draft) => {
                                   draft.extractions = draft.extractions.filter((entry) => entry.id !== extraction.id)
                                 })}
                               >
-                                ×
+                                <TrashIcon />
                               </button>
                             </div>
                           </div>
@@ -1960,13 +2723,14 @@ export function SequencesView({
                               <span />
                               <button
                                 type="button"
-                                className="icon-button"
+                                className="icon-button icon-button-danger"
                                 aria-label="Remove assertion"
+                                title="Delete assertion"
                                 onClick={() => editStep(activeStep.id, (draft) => {
                                   draft.assertions = draft.assertions.filter((entry) => entry.id !== assertion.id)
                                 })}
                               >
-                                ×
+                                <TrashIcon />
                               </button>
                             </div>
                           </div>
@@ -2009,6 +2773,66 @@ export function SequencesView({
                             ))}
                           </div>
                         )}
+                        {(activeStepReport.variables ?? []).length > 0 && (() => {
+                          const allVars = activeStepReport.variables ?? []
+                          const term = varFilter.trim().toLowerCase()
+                          const visibleVars = term
+                            ? allVars.filter(
+                                (v) =>
+                                  v.key.toLowerCase().includes(term) ||
+                                  v.source.toLowerCase().includes(term) ||
+                                  (!v.redacted && (v.value ?? '').toLowerCase().includes(term))
+                              )
+                            : allVars
+                          return (
+                            <div className="report-result-section runtime-vars-section">
+                              <div className="runtime-vars-head">
+                                <strong>Runtime variables ({allVars.length})</strong>
+                                {allVars.length > 4 && (
+                                  <input
+                                    className="runtime-vars-filter"
+                                    aria-label="Filter runtime variables"
+                                    placeholder="Filter vars…"
+                                    value={varFilter}
+                                    onChange={(event) => setVarFilter(event.target.value)}
+                                  />
+                                )}
+                              </div>
+                              <div className="runtime-vars-list">
+                                {visibleVars.length === 0 ? (
+                                  <div className="empty-rows">No variables match &ldquo;{varFilter}&rdquo;.</div>
+                                ) : visibleVars.map((v) => (
+                                  <div className="runtime-var-row" key={v.key}>
+                                    <span className={`var-source-pill is-${v.source}`}>{v.source}</span>
+                                    <code className="runtime-var-key">{`{{${v.key}}}`}</code>
+                                    <span
+                                      className={`runtime-var-val ${v.redacted ? 'is-redacted' : ''}`}
+                                      title={v.redacted ? 'Redacted secret' : v.value ?? ''}
+                                    >
+                                      {v.redacted ? '••••••••' : (v.value || '—')}
+                                    </span>
+                                    {!v.redacted && v.value && (
+                                      <button
+                                        type="button"
+                                        className="runtime-var-copy"
+                                        title={`Copy value of {{${v.key}}}`}
+                                        onClick={() => {
+                                          if (typeof navigator === 'undefined' || !navigator.clipboard) return
+                                          void navigator.clipboard.writeText(v.value ?? '').then(() => {
+                                            setCopiedVarKey(v.key)
+                                            window.setTimeout(() => setCopiedVarKey((cur) => (cur === v.key ? null : cur)), 1200)
+                                          })
+                                        }}
+                                      >
+                                        {copiedVarKey === v.key ? 'Copied' : 'Copy'}
+                                      </button>
+                                    )}
+                                  </div>
+                                ))}
+                              </div>
+                            </div>
+                          )
+                        })()}
                       </div>
                     )}
                   </div>
@@ -2028,6 +2852,12 @@ export function SequencesView({
           onViewReports={onOpenReports}
         />
       )}
+
+      <ConfirmDeleteModal
+        target={pendingDelete}
+        onCancel={() => setPendingDelete(null)}
+        onConfirm={confirmDeleteSequence}
+      />
     </div>
   )
 }

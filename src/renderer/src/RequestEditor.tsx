@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
 import { generateCodeSnippet, SNIPPET_LANGUAGES, type SnippetLanguage } from '../../shared/code-snippets'
 import { isCurlCommand, parseCurlCommand } from '../../shared/curl'
 import type {
@@ -10,17 +10,19 @@ import type {
   RequestBody,
   RequestDefinition,
   RequestFileBinding,
+  ResponseExample,
   ResponseSummary
 } from '../../shared/domain'
 import { resolveEffectiveRequest } from '../../shared/inheritance'
 import type { ExecuteRequestResult, ScriptExecutionSummary } from '../../shared/ipc'
 import { normalizeHttpUrl } from '../../shared/url'
 import { HighlightedTextarea } from './CodeHighlight'
+import { createDefaultOAuth2Auth, OAuth2AuthEditor } from './OAuth2AuthEditor'
 import { ResponseViewer } from './ResponseViewer'
 import { VariableInput, type UpdateVariableFn } from './VariablePopover'
 import { createId } from './workspace-utils'
 
-type RequestTab = 'params' | 'headers' | 'auth' | 'body' | 'scripts' | 'code'
+type RequestTab = 'params' | 'headers' | 'auth' | 'body' | 'scripts' | 'examples' | 'code'
 type ScriptPhaseTab = 'postResponse' | 'preRequest'
 
 const POST_RESPONSE_SNIPPETS: { label: string; code: string }[] = [
@@ -211,6 +213,22 @@ function nextFileVariableName(existing: RequestFileBinding[]): string {
   return `fileBase64_${index}`
 }
 
+const WORKBENCH_SPLIT_RATIO_KEY = 'perseid-workbench-split-ratio'
+const DEFAULT_SPLIT_RATIO = 52
+const MIN_SPLIT_RATIO = 25
+const MAX_SPLIT_RATIO = 75
+
+function loadSplitRatio(): number {
+  if (typeof window === 'undefined') return DEFAULT_SPLIT_RATIO
+  try {
+    const raw = Number(window.localStorage.getItem(WORKBENCH_SPLIT_RATIO_KEY))
+    if (Number.isFinite(raw) && raw >= MIN_SPLIT_RATIO && raw <= MAX_SPLIT_RATIO) return raw
+  } catch {
+    // Ignore storage read errors
+  }
+  return DEFAULT_SPLIT_RATIO
+}
+
 export function RequestEditor({
   request,
   collections = [],
@@ -230,7 +248,19 @@ export function RequestEditor({
   const [resolveSnippetVars, setResolveSnippetVars] = useState(false)
   const [snippetCopied, setSnippetCopied] = useState(false)
   const [layout, setLayout] = useState<'split' | 'stack'>('split')
+  const [splitRatio, setSplitRatio] = useState<number>(() => loadSplitRatio())
+  const [resizingSplit, setResizingSplit] = useState(false)
+  const splitContainerRef = useRef<HTMLDivElement>(null)
   const [response, setResponse] = useState<ResponseSummary | null>(null)
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return
+    try {
+      window.localStorage.setItem(WORKBENCH_SPLIT_RATIO_KEY, String(splitRatio))
+    } catch {
+      // Ignore storage write errors
+    }
+  }, [splitRatio])
   const [previousResponse, setPreviousResponse] = useState<ResponseSummary | null>(null)
   const [scriptResult, setScriptResult] = useState<ScriptExecutionSummary | undefined>(undefined)
   const [runId, setRunId] = useState<string | null>(null)
@@ -537,14 +567,51 @@ export function RequestEditor({
         </div>
       </div>
 
-      <div className={`workbench-split ${layout === 'stack' ? 'is-stacked' : ''}`}>
+      <div
+        ref={splitContainerRef}
+        className={`workbench-split ${layout === 'stack' ? 'is-stacked' : ''} ${resizingSplit ? 'is-resizing' : ''}`}
+        style={layout === 'split' ? ({ '--workbench-split-left': `${splitRatio}%` } as CSSProperties) : undefined}
+      >
         <div className="workbench-request-pane">
+          {layout === 'split' && (
+            <div
+              className="pane-resizer pane-resizer-right"
+              role="separator"
+              aria-orientation="vertical"
+              aria-label="Resize request and response panes"
+              title="Drag to resize · Double-click to reset"
+              onDoubleClick={() => setSplitRatio(DEFAULT_SPLIT_RATIO)}
+              onPointerDown={(event) => {
+                event.preventDefault()
+                const container = splitContainerRef.current
+                if (!container) return
+                const rect = container.getBoundingClientRect()
+                if (rect.width <= 0) return
+                setResizingSplit(true)
+                const target = event.currentTarget
+                target.setPointerCapture(event.pointerId)
+                const onMove = (moveEvent: PointerEvent) => {
+                  const pct = ((moveEvent.clientX - rect.left) / rect.width) * 100
+                  setSplitRatio(Math.max(MIN_SPLIT_RATIO, Math.min(MAX_SPLIT_RATIO, Math.round(pct * 10) / 10)))
+                }
+                const onUp = () => {
+                  setResizingSplit(false)
+                  target.removeEventListener('pointermove', onMove)
+                  target.removeEventListener('pointerup', onUp)
+                  target.removeEventListener('pointercancel', onUp)
+                }
+                target.addEventListener('pointermove', onMove)
+                target.addEventListener('pointerup', onUp)
+                target.addEventListener('pointercancel', onUp)
+              }}
+            />
+          )}
           <div
             className="request-tabs"
             role="tablist"
             aria-label="Request configuration"
             onKeyDown={(event) => {
-              const order: RequestTab[] = ['params', 'headers', 'auth', 'body', 'scripts', 'code']
+              const order: RequestTab[] = ['params', 'headers', 'auth', 'body', 'scripts', 'examples', 'code']
               const current = order.indexOf(tab)
               if (event.key === 'ArrowRight') {
                 event.preventDefault()
@@ -561,6 +628,7 @@ export function RequestEditor({
               ['auth', 'Auth', auth.type === 'none' ? 0 : 1],
               ['body', 'Body', request.body.type === 'none' ? 0 : 1],
               ['scripts', 'Scripts', scriptCount],
+              ['examples', 'Examples', request.examples?.length ?? 0],
               ['code', 'Code', 0]
             ] as const).map(([id, label, count]) => (
               <button
@@ -636,7 +704,9 @@ export function RequestEditor({
                             ? { type: 'bearer', tokenSecretId: firstSecret }
                             : type === 'apiKey'
                               ? { type: 'apiKey', key: 'X-API-Key', placement: 'header', valueSecretId: firstSecret }
-                              : { type: 'none' }
+                              : type === 'oauth2'
+                                ? createDefaultOAuth2Auth(firstSecret)
+                                : { type: 'none' }
                       edit((draft) => { draft.auth = next })
                     }}
                   >
@@ -645,6 +715,7 @@ export function RequestEditor({
                     <option value="basic">Basic Auth</option>
                     <option value="bearer">Bearer Token</option>
                     <option value="apiKey">API Key</option>
+                    <option value="oauth2">OAuth 2.0 (Client Credentials / PKCE)</option>
                   </select>
                 </label>
                 {auth.type === 'inherit' && (
@@ -722,6 +793,15 @@ export function RequestEditor({
                       onChange={(value) => edit((draft) => { if (draft.auth.type === 'apiKey') draft.auth.valueSecretId = value })}
                     />
                   </div>
+                )}
+                {auth.type === 'oauth2' && (
+                  <OAuth2AuthEditor
+                    auth={auth}
+                    environment={environment}
+                    onUpdateVariable={onUpdateVariable}
+                    onNotify={onNotify}
+                    onChange={(nextAuth) => edit((draft) => { draft.auth = nextAuth })}
+                  />
                 )}
                 {auth.type === 'none' && <div className="empty-rows">Choose an authentication method or send without authentication.</div>}
               </div>
@@ -1188,6 +1268,125 @@ export function RequestEditor({
                 </label>
               </div>
             )}
+            {tab === 'examples' && (
+              <div className="examples-panel">
+                <div className="examples-toolbar">
+                  <div>
+                    <strong>Saved response examples ({request.examples?.length ?? 0})</strong>
+                    <small>Document expected payloads (200 OK, 400 Error, etc.) — automatically shown in Docs and Git YAML.</small>
+                  </div>
+                  <button
+                    type="button"
+                    className="button button-small button-secondary"
+                    onClick={() => edit((draft) => {
+                      const nextExample: ResponseExample = {
+                        id: createId(),
+                        name: '200 OK',
+                        status: 200,
+                        headers: { 'content-type': 'application/json' },
+                        body: '{\n  "ok": true\n}',
+                        createdAt: new Date().toISOString()
+                      }
+                      draft.examples = [...(draft.examples ?? []), nextExample]
+                    })}
+                  >
+                    + New example
+                  </button>
+                </div>
+
+                {(request.examples?.length ?? 0) === 0 ? (
+                  <div className="empty-rows">
+                    No saved response examples yet. Send this request and click <strong>Save example</strong> in the Response panel, or create one manually above.
+                  </div>
+                ) : (
+                  <div className="examples-list">
+                    {(request.examples ?? []).map((ex) => {
+                      const isOk = ex.status >= 200 && ex.status < 400
+                      return (
+                        <div className="example-card" key={ex.id}>
+                          <div className="example-card-head">
+                            <span className={`response-status ${isOk ? 'ok' : 'bad'}`}>{ex.status}</span>
+                            <input
+                              aria-label="Example name"
+                              className="example-name-input"
+                              value={ex.name}
+                              placeholder="Example name (e.g. 200 OK)"
+                              onChange={(event) => {
+                                const name = event.target.value
+                                edit((draft) => {
+                                  const item = draft.examples?.find((e) => e.id === ex.id)
+                                  if (item) item.name = name
+                                })
+                              }}
+                            />
+                            <input
+                              aria-label="Example status code"
+                              className="example-status-input"
+                              type="number"
+                              min={100}
+                              max={599}
+                              value={ex.status}
+                              onChange={(event) => {
+                                const val = event.target.valueAsNumber
+                                if (Number.isNaN(val)) return
+                                edit((draft) => {
+                                  const item = draft.examples?.find((e) => e.id === ex.id)
+                                  if (item) item.status = Math.max(100, Math.min(599, Math.round(val)))
+                                })
+                              }}
+                            />
+                            <button
+                              type="button"
+                              className="button button-small button-secondary"
+                              onClick={() => {
+                                if (typeof navigator !== 'undefined' && navigator.clipboard) {
+                                  void navigator.clipboard.writeText(ex.body)
+                                  onNotify?.(`Copied example "${ex.name}" body.`)
+                                }
+                              }}
+                            >
+                              Copy
+                            </button>
+                            <button
+                              type="button"
+                              className="icon-button icon-button-danger"
+                              aria-label={`Delete example ${ex.name}`}
+                              title="Delete example"
+                              onClick={() => edit((draft) => {
+                                const remaining = (draft.examples ?? []).filter((e) => e.id !== ex.id)
+                                if (remaining.length === 0) delete draft.examples
+                                else draft.examples = remaining
+                              })}
+                            >
+                              <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                                <path d="M2.5 4.25h11" />
+                                <path d="M6 4.25V2.75a.75.75 0 0 1 .75-.75h2.5a.75.75 0 0 1 .75.75v1.5" />
+                                <path d="M3.75 4.25l.65 8.5a1.25 1.25 0 0 0 1.25 1.15h4.7a1.25 1.25 0 0 0 1.25-1.15l.65-8.5" />
+                                <path d="M6.5 7v4M9.5 7v4" />
+                              </svg>
+                            </button>
+                          </div>
+                          <textarea
+                            className="example-body-textarea"
+                            aria-label={`Example body for ${ex.name}`}
+                            rows={6}
+                            spellCheck={false}
+                            value={ex.body}
+                            onChange={(event) => {
+                              const body = event.target.value
+                              edit((draft) => {
+                                const item = draft.examples?.find((e) => e.id === ex.id)
+                                if (item) item.body = body
+                              })
+                            }}
+                          />
+                        </div>
+                      )
+                    })}
+                  </div>
+                )}
+              </div>
+            )}
             {tab === 'code' && (
               <div className="code-snippet-panel">
                 <div className="code-snippet-toolbar">
@@ -1244,6 +1443,14 @@ export function RequestEditor({
             previousResponse={previousResponse}
             scriptResult={scriptResult}
             onInsertPostScript={appendPostResponseScript}
+            onUpdateVariable={onUpdateVariable}
+            onSaveExample={(example) => {
+              edit((draft) => {
+                draft.examples = [...(draft.examples ?? []), example]
+              })
+              onNotify?.(`Saved response example "${example.name}".`)
+            }}
+            onNotify={onNotify}
           />
         </div>
       </div>

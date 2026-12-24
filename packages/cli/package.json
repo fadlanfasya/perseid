@@ -1,6 +1,6 @@
 {
   "name": "perseid-cli",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Headless CLI and MCP stdio server for Perseid — run sequential API tests, export JUnit/HTML/Markdown reports, and connect AI agents locally.",
   "license": "GPL-3.0-only",
   "author": "Perseid",

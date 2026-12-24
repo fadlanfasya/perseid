@@ -2,7 +2,7 @@ import http from 'node:http'
 import https from 'node:https'
 import { readFile } from 'node:fs/promises'
 import { basename } from 'node:path'
-import type { RequestBody, RequestDefinition, ResponseSummary } from '../shared/domain'
+import type { AuthConfig, RequestBody, RequestDefinition, ResponseSummary } from '../shared/domain'
 import { resolveDynamicVariable } from '../shared/dynamic-variables'
 import { normalizeHttpUrl } from '../shared/url'
 import type { CookieJar } from './cookie-jar'
@@ -47,6 +47,92 @@ export function interpolateVariables(value: string, variables: ReadonlyMap<strin
     }
     throw new Error(`Unresolved environment variable "{{${key}}}".`)
   })
+}
+
+interface OAuth2CachedEntry {
+  accessToken: string
+  expiresAtMs?: number
+}
+
+const nodeOAuth2Cache = new Map<string, OAuth2CachedEntry>()
+
+export function clearNodeOAuth2Cache(): void {
+  nodeOAuth2Cache.clear()
+}
+
+async function resolveNodeOAuth2Token(
+  auth: Extract<AuthConfig, { type: 'oauth2' }>,
+  variables: ReadonlyMap<string, string>,
+  runtime: RuntimeEnvironment,
+  signal: AbortSignal,
+  fetchRequest: typeof fetch
+): Promise<{ prefix: string; token: string }> {
+  const prefix = auth.headerPrefix?.trim() || 'Bearer'
+  const tokenUrl = interpolateVariables(auth.tokenUrl, variables).trim()
+  const clientId = interpolateVariables(auth.clientId, variables).trim()
+  const scope = auth.scope ? interpolateVariables(auth.scope, variables).trim() : ''
+  const audience = auth.audience ? interpolateVariables(auth.audience, variables).trim() : ''
+
+  if (auth.grantType === 'authorization_code_pkce') {
+    if (auth.tokenSecretId) {
+      return { prefix, token: getSecret(auth.tokenSecretId, runtime) }
+    }
+    throw new Error('OAuth 2.0 PKCE requires an interactive browser sign-in in the Perseid desktop app or a fallback token secret.')
+  }
+
+  if (!tokenUrl || !clientId) {
+    throw new Error('OAuth 2.0 Client Credentials requires Token URL and Client ID.')
+  }
+
+  const cacheKey = `${auth.grantType}|${tokenUrl}|${clientId}|${scope}|${audience}`
+  const cached = nodeOAuth2Cache.get(cacheKey)
+  if (cached && (!cached.expiresAtMs || Date.now() + 30_000 < cached.expiresAtMs)) {
+    return { prefix, token: cached.accessToken }
+  }
+
+  const clientSecret = auth.clientSecretId ? getSecret(auth.clientSecretId, runtime) : ''
+  const form = new URLSearchParams()
+  form.set('grant_type', 'client_credentials')
+  if (scope) form.set('scope', scope)
+  if (audience) form.set('audience', audience)
+
+  const headers = new Headers({
+    'Content-Type': 'application/x-www-form-urlencoded',
+    Accept: 'application/json'
+  })
+  if (auth.clientAuth === 'header') {
+    headers.set('Authorization', `Basic ${Buffer.from(`${clientId}:${clientSecret}`).toString('base64')}`)
+  } else {
+    form.set('client_id', clientId)
+    if (clientSecret) form.set('client_secret', clientSecret)
+  }
+
+  const normalizedUrl = normalizeHttpUrl(tokenUrl)
+  const resp = await fetchRequest(normalizedUrl, {
+    method: 'POST',
+    headers,
+    body: form.toString(),
+    signal
+  })
+  const text = await resp.text()
+  let parsed: Record<string, unknown> = {}
+  try {
+    parsed = JSON.parse(text) as Record<string, unknown>
+  } catch {
+    // non-json error response
+  }
+  if (!resp.ok) {
+    const desc = String(parsed.error_description ?? parsed.error ?? text.slice(0, 180))
+    throw new Error(`OAuth 2.0 token endpoint returned HTTP ${resp.status}: ${desc}`)
+  }
+  const accessToken = typeof parsed.access_token === 'string' ? parsed.access_token : ''
+  if (!accessToken) {
+    throw new Error('OAuth 2.0 token response did not include access_token.')
+  }
+  const expiresIn = Number(parsed.expires_in)
+  const expiresAtMs = Number.isFinite(expiresIn) && expiresIn > 0 ? Date.now() + expiresIn * 1000 : undefined
+  nodeOAuth2Cache.set(cacheKey, { accessToken, expiresAtMs })
+  return { prefix, token: accessToken }
 }
 
 function getSecret(id: string, runtime: RuntimeEnvironment): string {
@@ -447,6 +533,18 @@ export async function executeHttpRequest(
       redactionValues.add(value)
       if (effectiveRequest.auth.placement === 'header') headers.set(key, value)
       else url.searchParams.append(key, value)
+    } else if (effectiveRequest.auth.type === 'oauth2') {
+      const resolved = await resolveNodeOAuth2Token(
+        effectiveRequest.auth,
+        effectiveVariables,
+        runtime,
+        controller.signal,
+        fetchRequest
+      )
+      redactionValues.add(resolved.token)
+      const authorization = `${resolved.prefix} ${resolved.token}`
+      headers.set('Authorization', authorization)
+      redactionValues.add(authorization)
     }
 
     finalResolvedUrl = url.toString()

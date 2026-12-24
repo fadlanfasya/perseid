@@ -40,12 +40,37 @@ export type RequestBody =
   | { type: 'urlencoded'; fields: KeyValue[] }
   | { type: 'multipart'; fields: MultipartField[] }
 
+export type OAuth2GrantType = 'client_credentials' | 'authorization_code_pkce'
+
 export type AuthConfig =
   | { type: 'none' }
   | { type: 'inherit' }
   | { type: 'basic'; username: string; passwordSecretId: string }
   | { type: 'bearer'; tokenSecretId: string }
   | { type: 'apiKey'; key: string; placement: 'header' | 'query'; valueSecretId: string }
+  | {
+      type: 'oauth2'
+      grantType: OAuth2GrantType
+      tokenUrl: string
+      authUrl?: string
+      redirectUri?: string
+      clientId: string
+      clientSecretId?: string
+      scope?: string
+      audience?: string
+      headerPrefix?: string
+      clientAuth?: 'body' | 'header'
+      tokenSecretId?: string
+    }
+
+export interface ResponseExample {
+  id: string
+  name: string
+  status: number
+  headers: Record<string, string>
+  body: string
+  createdAt: string
+}
 
 export interface RequestScripts {
   preRequest?: string
@@ -64,6 +89,7 @@ export interface RequestDefinition {
   body: RequestBody
   files?: RequestFileBinding[]
   scripts?: RequestScripts
+  examples?: ResponseExample[]
   timeoutMs: number
 }
 

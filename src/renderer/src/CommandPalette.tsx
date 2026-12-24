@@ -3,7 +3,7 @@ import type { Collection, Environment } from '../../shared/domain'
 import type { SequenceDefinition } from '../../shared/testing'
 import { flattenRequests } from './workspace-utils'
 
-export type PaletteSection = 'collections' | 'environments' | 'history' | 'sequences' | 'reports' | 'docs' | 'streams' | 'settings'
+export type PaletteSection = 'collections' | 'environments' | 'history' | 'sequences' | 'reports' | 'docs' | 'streams' | 'mock' | 'grpc' | 'settings'
 
 export interface CommandPaletteItem {
   id: string
@@ -102,6 +102,8 @@ export function CommandPalette({
       { id: 'collections', label: 'Go to Collections', detail: 'Requests, folders, and workbench' },
       { id: 'docs', label: 'Go to API Docs', detail: 'Searchable local endpoint reference' },
       { id: 'streams', label: 'Go to Streams (WS / SSE)', detail: 'Live WebSocket and Server-Sent Events inspector' },
+      { id: 'mock', label: 'Go to Local Mock Server', detail: 'Start a local HTTP mock server from any collection' },
+      { id: 'grpc', label: 'Go to gRPC Client', detail: 'Server Reflection, .proto schemas, and HTTP/2 unary RPC' },
       { id: 'environments', label: 'Go to Environments', detail: 'Variables and encrypted secrets' },
       { id: 'sequences', label: 'Go to Sequences', detail: 'Chained API test runner' },
       { id: 'reports', label: 'Go to Reports', detail: 'Sequence run results & exports' },

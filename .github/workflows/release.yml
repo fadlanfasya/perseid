@@ -1,0 +1,271 @@
+name: Release Multi-OS Desktop & CLI
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Optional version override for dry-run artifacts (e.g. 0.2.0)'
+        required: false
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  verify-and-cli:
+    name: Verify Tests & Build CLI Tarball
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.ver.outputs.version }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Resolve release version
+        id: ver
+        shell: bash
+        run: |
+          if [ -n "${{ inputs.version }}" ]; then
+            echo "version=${{ inputs.version }}" >> "$GITHUB_OUTPUT"
+          elif [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            echo "version=${GITHUB_REF#refs/tags/v}" >> "$GITHUB_OUTPUT"
+          else
+            echo "version=$(node -p "require('./package.json').version")" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Typecheck & Vitest suite
+        run: |
+          npm run typecheck
+          npm test
+
+      - name: Build CLI bundle & pack tarball
+        run: |
+          npm run build:cli
+          mkdir -p release-cli
+          npm pack ./packages/cli --pack-destination ./release-cli
+
+      - name: Upload CLI tarball
+        uses: actions/upload-artifact@v4
+        with:
+          name: cli-package
+          path: release-cli/*.tgz
+
+  build-windows:
+    name: Build Windows (NSIS Setup + Portable)
+    needs: verify-and-cli
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.25'
+          cache-dependency-path: desktop/go.sum
+
+      - name: Install Wails v2 CLI
+        run: go install github.com/wailsapp/wails/v2/cmd/wails@v2.16.0
+
+      - name: Install npm dependencies
+        run: npm ci
+
+      - name: Run Go backend tests
+        run: npm run test:go
+
+      - name: Build Windows installer & portable binary
+        run: npm run dist:wails
+
+      - name: Prepare Windows checksums
+        shell: pwsh
+        run: Copy-Item dist-wails/SHA256SUMS.txt dist-wails/SHA256SUMS-windows.txt
+
+      - name: Upload Windows release artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: artifacts-windows
+          path: |
+            dist-wails/*.exe
+            dist-wails/SHA256SUMS-windows.txt
+
+  build-macos:
+    name: Build macOS (Universal .dmg)
+    needs: verify-and-cli
+    runs-on: macos-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.25'
+          cache-dependency-path: desktop/go.sum
+
+      - name: Install Wails v2 CLI
+        run: go install github.com/wailsapp/wails/v2/cmd/wails@v2.16.0
+
+      - name: Install npm dependencies
+        run: npm ci
+
+      - name: Build frontend & macOS Universal app bundle
+        run: |
+          npm run typecheck
+          npm run build:wails:ui
+          cd desktop
+          wails build -platform darwin/universal -skipbindings -ldflags "-s -w"
+
+      - name: Package .dmg & checksums
+        env:
+          VERSION: ${{ needs.verify-and-cli.outputs.version }}
+        run: |
+          mkdir -p dist-macos staging-dmg
+          cp -R desktop/build/bin/Perseid.app staging-dmg/
+          ln -s /Applications staging-dmg/Applications
+          DMG_NAME="Perseid-${VERSION}-macos-universal.dmg"
+          hdiutil create -volname "Perseid ${VERSION}" -srcfolder staging-dmg -ov -format UDZO "dist-macos/${DMG_NAME}"
+          (cd dist-macos && shasum -a 256 "${DMG_NAME}" | awk '{print toupper($1) "  " $2}' > SHA256SUMS-macos.txt)
+
+      - name: Upload macOS release artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: artifacts-macos
+          path: |
+            dist-macos/*.dmg
+            dist-macos/SHA256SUMS-macos.txt
+
+  build-linux:
+    name: Build Linux (amd64 .tar.gz & .AppImage)
+    needs: verify-and-cli
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install WebKit2GTK & GTK3 build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libgtk-3-dev libwebkit2gtk-4.1-dev fuse
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.25'
+          cache-dependency-path: desktop/go.sum
+
+      - name: Install Wails v2 CLI
+        run: go install github.com/wailsapp/wails/v2/cmd/wails@v2.16.0
+
+      - name: Install npm dependencies
+        run: npm ci
+
+      - name: Build frontend & Linux binary
+        run: |
+          npm run typecheck
+          npm run build:wails:ui
+          cd desktop
+          wails build -tags webkit2_41 -skipbindings -ldflags "-s -w"
+
+      - name: Package Linux tar.gz & AppImage
+        env:
+          VERSION: ${{ needs.verify-and-cli.outputs.version }}
+        run: |
+          mkdir -p dist-linux
+          TAR_NAME="Perseid-${VERSION}-linux-amd64.tar.gz"
+          tar -czf "dist-linux/${TAR_NAME}" -C desktop/build/bin Perseid
+
+          mkdir -p AppDir/usr/bin
+          cp desktop/build/bin/Perseid AppDir/usr/bin/perseid
+          cp desktop/build/appicon.png AppDir/perseid.png
+          cat > AppDir/perseid.desktop <<'EOF'
+          [Desktop Entry]
+          Type=Application
+          Name=Perseid
+          Comment=Local-first desktop API client and sequential API testing workspace
+          Exec=perseid
+          Icon=perseid
+          Categories=Development;
+          EOF
+          cat > AppDir/AppRun <<'EOF'
+          #!/bin/sh
+          HERE="$(dirname "$(readlink -f "${0}")")"
+          exec "${HERE}/usr/bin/perseid" "$@"
+          EOF
+          chmod +x AppDir/AppRun
+
+          APPIMAGE_NAME="Perseid-${VERSION}-linux-x86_64.AppImage"
+          curl -fsSL -o appimagetool https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage
+          chmod +x appimagetool
+          ARCH=x86_64 ./appimagetool --appimage-extract-and-run AppDir "dist-linux/${APPIMAGE_NAME}"
+
+          (cd dist-linux && sha256sum "${TAR_NAME}" "${APPIMAGE_NAME}" | awk '{print toupper($1) "  " $2}' > SHA256SUMS-linux.txt)
+
+      - name: Upload Linux release artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: artifacts-linux
+          path: |
+            dist-linux/*.tar.gz
+            dist-linux/*.AppImage
+            dist-linux/SHA256SUMS-linux.txt
+
+  publish-release:
+    name: Publish GitHub Release
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [verify-and-cli, build-windows, build-macos, build-linux]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download all release artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: release-bundle
+          merge-multiple: true
+
+      - name: Combine SHA256SUMS
+        run: |
+          cat release-bundle/SHA256SUMS-*.txt > release-bundle/SHA256SUMS.txt
+          rm -f release-bundle/SHA256SUMS-*.txt
+          cat release-bundle/SHA256SUMS.txt
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          name: Perseid v${{ needs.verify-and-cli.outputs.version }}
+          generate_release_notes: true
+          files: |
+            release-bundle/*.exe
+            release-bundle/*.dmg
+            release-bundle/*.AppImage
+            release-bundle/*.tar.gz
+            release-bundle/*.tgz
+            release-bundle/SHA256SUMS.txt

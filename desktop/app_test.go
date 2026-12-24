@@ -405,3 +405,181 @@ func TestCancelledSequenceProducesValidReportJSON(t *testing.T) {
 		t.Fatalf("cancelled delay report JSON must not contain null arrays: %s", string(delayJSON))
 	}
 }
+
+func TestSequenceDisabledAndPartialRange(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]string{"header": r.Header.Get("X-Seed")})
+	}))
+	defer srv.Close()
+
+	cols := []Collection{
+		{
+			ID:   "c1",
+			Name: "Test Col",
+			Requests: []RequestDefinition{
+				{ID: "r1", Name: "Step 1", Method: "GET", URL: srv.URL, TimeoutMs: 5000},
+				{
+					ID: "r2", Name: "Step 2", Method: "GET", URL: srv.URL, TimeoutMs: 5000,
+					Headers: []KeyValue{{ID: "h1", Key: "X-Seed", Value: "{{carried}}", Enabled: true}},
+				},
+				{ID: "r3", Name: "Step 3", Method: "GET", URL: srv.URL, TimeoutMs: 5000},
+			},
+		},
+	}
+	seq := SequenceDefinition{
+		ID:   "seq-partial",
+		Name: "Partial Flow",
+		Steps: []SequenceStep{
+			{ID: "s1", RequestID: "r1", Disabled: true, Extractions: []Extraction{}, Assertions: []Assertion{}},
+			{
+				ID: "s2", RequestID: "r2", Extractions: []Extraction{},
+				Assertions: []Assertion{{ID: "a1", Source: "json", Path: "header", Operator: "equals", Expected: "abc-123"}},
+			},
+			{ID: "s3", RequestID: "r3", Extractions: []Extraction{}, Assertions: []Assertion{}},
+		},
+	}
+	rt := RuntimeEnvironment{Variables: map[string]string{}}
+
+	fullReport, _ := ExecuteSequenceRun(context.Background(), "run-disabled-full", seq, cols, rt, NewCookieJar(), nil, SequenceCallbacks{
+		SeedVariables: map[string]string{"carried": "abc-123"},
+	})
+	if fullReport.Status != "passed" {
+		t.Fatalf("expected passed full run with disabled step, got %q (%+v)", fullReport.Status, fullReport.Steps)
+	}
+	if len(fullReport.Steps) != 3 || fullReport.Steps[0].Status != "skipped" || fullReport.Steps[1].Status != "passed" || fullReport.Steps[2].Status != "passed" {
+		t.Fatalf("unexpected disabled-step statuses: %+v", fullReport.Steps)
+	}
+
+	startIdx := 1
+	endIdx := 1
+	report, _ := ExecuteSequenceRun(context.Background(), "run-partial", seq, cols, rt, NewCookieJar(), nil, SequenceCallbacks{
+		StartStepIndex: &startIdx,
+		EndStepIndex:   &endIdx,
+		SeedVariables:  map[string]string{"carried": "abc-123"},
+	})
+	if report.Status != "passed" {
+		t.Fatalf("expected passed partial run, got %q (%+v)", report.Status, report.Steps)
+	}
+	if len(report.Steps) != 3 || report.Steps[0].Status != "skipped" || report.Steps[1].Status != "passed" || report.Steps[2].Status != "skipped" {
+		t.Fatalf("unexpected step statuses: %+v", report.Steps)
+	}
+	if len(report.Steps[1].Variables) == 0 {
+		t.Fatalf("expected runtime variable snapshot on executed step")
+	}
+	foundSeed := false
+	for _, v := range report.Steps[1].Variables {
+		if v.Key == "carried" && v.Value == "abc-123" && v.Source == "seed" && !v.Redacted {
+			foundSeed = true
+		}
+	}
+	if !foundSeed {
+		t.Fatalf("expected seeded variable in snapshot, got %+v", report.Steps[1].Variables)
+	}
+}
+
+func TestOAuth2ClientCredentialsAndPKCEFlow(t *testing.T) {
+	ClearOAuth2TokenCache()
+	tokenHits := 0
+	var lastCodeVerifier string
+	var receivedAuth string
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/oauth/token":
+			tokenHits++
+			_ = r.ParseForm()
+			grant := r.FormValue("grant_type")
+			w.Header().Set("Content-Type", "application/json")
+			if grant == "client_credentials" && r.FormValue("client_id") == "go-client" && r.FormValue("client_secret") == "go-secret-999" {
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"access_token": "go_cc_token_123456",
+					"token_type":   "Bearer",
+					"expires_in":   3600,
+				})
+				return
+			}
+			if grant == "authorization_code" && r.FormValue("code") == "auth-code-ok" && r.FormValue("code_verifier") != "" {
+				lastCodeVerifier = r.FormValue("code_verifier")
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"access_token":  "go_pkce_token_987654",
+					"refresh_token": "go_refresh_tok_111",
+					"token_type":    "Bearer",
+					"expires_in":    3600,
+				})
+				return
+			}
+			w.WriteHeader(http.StatusUnauthorized)
+			_ = json.NewEncoder(w).Encode(map[string]string{"error": "invalid_grant"})
+		case "/protected":
+			receivedAuth = r.Header.Get("Authorization")
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]string{"auth": receivedAuth})
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	rt := RuntimeEnvironment{
+		Variables:    map[string]string{},
+		SecretsByID:  map[string]string{"sec-1": "go-secret-999"},
+		SecretValues: []string{"go-secret-999"},
+	}
+
+	// 1. Client Credentials auto-fetch, caching, and automatic redaction
+	req := RequestDefinition{
+		ID:     "r-cc",
+		Name:   "CC Request",
+		Method: "GET",
+		URL:    srv.URL + "/protected",
+		Auth: AuthConfig{
+			Type:           "oauth2",
+			GrantType:      "client_credentials",
+			TokenURL:       srv.URL + "/oauth/token",
+			ClientID:       "go-client",
+			ClientSecretID: "sec-1",
+			HeaderPrefix:   "Bearer",
+			ClientAuth:     "body",
+		},
+		TimeoutMs: 5000,
+	}
+	res1 := ExecuteHTTPRequest(context.Background(), req, rt, NewCookieJar())
+	if res1.Response.Error != "" || receivedAuth != "Bearer go_cc_token_123456" {
+		t.Fatalf("unexpected CC response: receivedAuth=%q resp=%+v", receivedAuth, res1.Response)
+	}
+	if strings.Contains(res1.Response.BodyPreview, "go_cc_token_123456") {
+		t.Fatalf("expected OAuth2 access token to be redacted from response body preview, got %s", res1.Response.BodyPreview)
+	}
+	res2 := ExecuteHTTPRequest(context.Background(), req, rt, NewCookieJar())
+	if res2.Response.Error != "" || tokenHits != 1 {
+		t.Fatalf("expected cached token (tokenHits=1), got hits=%d err=%q", tokenHits, res2.Response.Error)
+	}
+
+	// 2. Authorization Code + PKCE end-to-end loopback simulation
+	pkceAuth := AuthConfig{
+		Type:        "oauth2",
+		GrantType:   "authorization_code_pkce",
+		AuthURL:     srv.URL + "/authorize",
+		TokenURL:    srv.URL + "/oauth/token",
+		RedirectURI: "http://127.0.0.1:0/oauth/callback",
+		ClientID:    "pkce-client",
+	}
+	pkceRes := FetchOAuth2TokenInteractive(context.Background(), pkceAuth, rt, func(authURL string) {
+		go func() {
+			parsed, err := http.NewRequest("GET", authURL, nil)
+			if err != nil {
+				return
+			}
+			q := parsed.URL.Query()
+			cbURL := q.Get("redirect_uri") + "?code=auth-code-ok&state=" + q.Get("state")
+			resp, err := http.Get(cbURL)
+			if err == nil {
+				_ = resp.Body.Close()
+			}
+		}()
+	})
+	if !pkceRes.OK || !pkceRes.HasRefreshToken || lastCodeVerifier == "" {
+		t.Fatalf("expected PKCE flow to succeed with refresh token and verifier, got %+v verifier=%q", pkceRes, lastCodeVerifier)
+	}
+}

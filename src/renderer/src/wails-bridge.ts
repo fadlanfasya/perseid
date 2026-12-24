@@ -10,9 +10,16 @@ import type {
   GitCommitInput,
   GitSyncStatus,
   GitSyncStatusInput,
+  GrpcInvokeInput,
+  GrpcInvokeResult,
+  GrpcLoadProtoInput,
+  GrpcReflectInput,
+  GrpcSchemaResult,
   ImportOpenApiResult,
   McpServerInfoSnapshot,
   McpServerTestResult,
+  MockRequestLog,
+  MockServerStatus,
   OpenApiExportInput,
   OpenTerminalResult,
   PerseidBridge,
@@ -26,10 +33,15 @@ import type {
   RealtimeSendInput,
   RealtimeStreamEvent,
   SaveWorkspaceInput,
+  SequenceLoadProgressEvent,
+  SequenceLoadTestInput,
+  SequenceLoadTestResult,
   SequencePromptRequest,
   SequencePromptResponse,
   SequenceStepProgressEvent,
+  StartMockServerInput,
   SwitchWorkspaceStorageInput,
+  UpdateCheckResult,
   VaultRevealResult,
   VaultSecretsResult,
   VaultStatus,
@@ -155,6 +167,11 @@ export function installWailsBridge(): void {
 
   const bridge: PerseidBridge = {
     getAppInfo: () => callJson<AppInfo>('GetAppInfo'),
+    checkForUpdates: () => callJson<UpdateCheckResult>('CheckForUpdates'),
+    openExternalUrl: async (targetUrl: string) => {
+      const app = await waitForGoApp()
+      return Boolean(await app.OpenExternalURL(targetUrl))
+    },
     getWorkspace: () => callJson<WorkspaceData>('GetWorkspace'),
     saveWorkspace: (input: SaveWorkspaceInput) =>
       callJson<WorkspaceData>('SaveWorkspace', JSON.stringify(input)),
@@ -163,6 +180,12 @@ export function installWailsBridge(): void {
     cancelRequest: async (runId: string) => {
       const app = await waitForGoApp()
       return Boolean(await app.CancelRequest(runId))
+    },
+    fetchOAuth2Token: (input) =>
+      callJson('FetchOAuth2Token', JSON.stringify(input)),
+    clearOAuth2Tokens: async () => {
+      const app = await waitForGoApp()
+      await app.ClearOAuth2Tokens()
     },
     getHistory: () => callJson<HistoryEntry[]>('GetHistory'),
     clearHistory: async () => {
@@ -176,6 +199,22 @@ export function installWailsBridge(): void {
     },
     executeSequence: (input: ExecuteSequenceInput) =>
       callJson<RunReport>('ExecuteSequence', JSON.stringify(input)),
+    runSequenceLoadTest: (input: SequenceLoadTestInput) =>
+      callJson<SequenceLoadTestResult>('RunSequenceLoadTest', JSON.stringify(input)),
+    onSequenceLoadProgress: (listener: (progress: SequenceLoadProgressEvent) => void) =>
+      subscribeWailsEvent<SequenceLoadProgressEvent>('sequence:load-progress', listener),
+    startMockServer: (input: StartMockServerInput) =>
+      callJson<MockServerStatus>('StartMockServer', JSON.stringify(input)),
+    stopMockServer: () => callJson<MockServerStatus>('StopMockServer'),
+    getMockServerStatus: () => callJson<MockServerStatus>('GetMockServerStatus'),
+    onMockServerLog: (listener: (log: MockRequestLog) => void) =>
+      subscribeWailsEvent<MockRequestLog>('mock:log', listener),
+    grpcLoadProto: (input: GrpcLoadProtoInput) =>
+      callJson<GrpcSchemaResult>('GrpcLoadProto', JSON.stringify(input)),
+    grpcReflect: (input: GrpcReflectInput) =>
+      callJson<GrpcSchemaResult>('GrpcReflect', JSON.stringify(input)),
+    grpcInvoke: (input: GrpcInvokeInput) =>
+      callJson<GrpcInvokeResult>('GrpcInvoke', JSON.stringify(input)),
     onSequencePrompt: (listener: (prompt: SequencePromptRequest) => void) =>
       subscribeWailsEvent<SequencePromptRequest>('sequence:prompt', listener),
     submitSequencePrompt: async (input: SequencePromptResponse) => {

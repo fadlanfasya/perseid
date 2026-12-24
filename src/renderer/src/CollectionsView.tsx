@@ -1,10 +1,11 @@
-import { useEffect, useMemo, useRef, useState, type DragEvent } from 'react'
+import { useEffect, useMemo, useRef, useState, type CSSProperties, type DragEvent } from 'react'
 import { createPortal } from 'react-dom'
 import { importCollectionContent, type ImportCollectionResult } from '../../shared/collection-import'
 import { parseCurlCommand } from '../../shared/curl'
 import type { AuthConfig, Collection, CollectionFolder, Environment, KeyValue, RequestDefinition } from '../../shared/domain'
 import type { ExecuteRequestResult } from '../../shared/ipc'
 import { ConfirmDeleteModal, type DeleteConfirmationTarget } from './ConfirmDeleteModal'
+import { createDefaultOAuth2Auth, OAuth2AuthEditor } from './OAuth2AuthEditor'
 import { RequestEditor } from './RequestEditor'
 import { VariableInput, type UpdateVariableFn } from './VariablePopover'
 import {
@@ -18,6 +19,7 @@ import {
   findContainer,
   findFolder,
   findRequest,
+  findRequestParentId,
   insertCollectionCopy,
   insertFolderCopy,
   insertRequestCopy,
@@ -29,6 +31,21 @@ import {
 type Selection = { type: 'collection' | 'folder' | 'request'; id: string }
 
 const COLLECTIONS_UI_STORAGE_KEY = 'perseid-collections-ui-state'
+const COLLECTIONS_SIDEBAR_WIDTH_KEY = 'perseid-collections-sidebar-width'
+const DEFAULT_SIDEBAR_WIDTH = 268
+const MIN_SIDEBAR_WIDTH = 200
+const MAX_SIDEBAR_WIDTH = 460
+
+function loadSidebarWidth(): number {
+  if (typeof window === 'undefined') return DEFAULT_SIDEBAR_WIDTH
+  try {
+    const raw = Number(window.localStorage.getItem(COLLECTIONS_SIDEBAR_WIDTH_KEY))
+    if (Number.isFinite(raw) && raw >= MIN_SIDEBAR_WIDTH && raw <= MAX_SIDEBAR_WIDTH) return raw
+  } catch {
+    // Ignore storage read errors
+  }
+  return DEFAULT_SIDEBAR_WIDTH
+}
 
 interface PersistedCollectionsUiState {
   selection: Selection | null
@@ -87,6 +104,7 @@ interface CollectionsViewProps {
   onCancel: (runId: string) => void
   onUpdateVariable?: UpdateVariableFn
   onNotify?: (message: string) => void
+  onOpenMockServer?: (collectionId: string) => void
 }
 
 interface ActiveTreeMenu {
@@ -298,7 +316,9 @@ function ContainerInheritanceEditor({
                     ? { type: 'bearer', tokenSecretId: firstSecret }
                     : type === 'apiKey'
                       ? { type: 'apiKey', key: 'X-API-Key', placement: 'header', valueSecretId: firstSecret }
-                      : { type: 'none' }
+                      : type === 'oauth2'
+                        ? createDefaultOAuth2Auth(firstSecret)
+                        : { type: 'none' }
                 onChangeAuth(next)
               }}
             >
@@ -306,6 +326,7 @@ function ContainerInheritanceEditor({
               <option value="basic">Basic Auth</option>
               <option value="bearer">Bearer Token</option>
               <option value="apiKey">API Key</option>
+              <option value="oauth2">OAuth 2.0 (Client Credentials / PKCE)</option>
             </select>
           </label>
           {effectiveAuth.type === 'bearer' && (
@@ -371,6 +392,14 @@ function ContainerInheritanceEditor({
                 </select>
               </label>
             </div>
+          )}
+          {effectiveAuth.type === 'oauth2' && (
+            <OAuth2AuthEditor
+              auth={effectiveAuth}
+              environment={environment}
+              onUpdateVariable={onUpdateVariable}
+              onChange={(next) => onChangeAuth(next)}
+            />
           )}
         </div>
       </section>
@@ -864,7 +893,8 @@ export function CollectionsView({
   onSend,
   onCancel,
   onUpdateVariable,
-  onNotify
+  onNotify,
+  onOpenMockServer
 }: CollectionsViewProps) {
   const initialUi = useMemo(() => loadCollectionsUiState(collections), [])
   const [selection, setSelection] = useState<Selection | null>(initialUi.selection)
@@ -879,8 +909,21 @@ export function CollectionsView({
   const [pendingDelete, setPendingDelete] = useState<DeleteConfirmationTarget | null>(null)
   const [draggedRequestId, setDraggedRequestId] = useState<string | null>(null)
   const [dropTargetKey, setDropTargetKey] = useState<string | null>(null)
+  const [draggedTabId, setDraggedTabId] = useState<string | null>(null)
+  const [dropTabId, setDropTabId] = useState<string | null>(null)
+  const [sidebarWidth, setSidebarWidth] = useState<number>(() => loadSidebarWidth())
+  const [resizingSidebar, setResizingSidebar] = useState(false)
   const lastImportCounterRef = useRef(openImportCounter ?? 0)
   const filterTerm = filter.trim().toLowerCase()
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return
+    try {
+      window.localStorage.setItem(COLLECTIONS_SIDEBAR_WIDTH_KEY, String(sidebarWidth))
+    } catch {
+      // Ignore storage write errors
+    }
+  }, [sidebarWidth])
 
   useEffect(() => {
     if (!activeMenu) return
@@ -1256,9 +1299,73 @@ export function CollectionsView({
     duplicateRequestById(selectedRequest.id)
   }
 
+  function addQuickRequestTab() {
+    const parentId =
+      (selectedRequest ? findRequestParentId(collections, selectedRequest.id) : undefined) ??
+      selectedContainer?.id ??
+      collections[0]?.id
+
+    if (parentId) {
+      addRequestTo(parentId)
+      return
+    }
+
+    const col = createCollection()
+    const req = createRequest(requestTimeoutMs)
+    col.requests.push(req)
+    onChange((draft) => { draft.push(col) })
+    expandContainer(col.id)
+    openRequestInTab(req.id)
+  }
+
+  function reorderTabs(sourceId: string, targetId: string) {
+    if (sourceId === targetId) return
+    setOpenRequestIds((current) => {
+      const fromIdx = current.indexOf(sourceId)
+      const toIdx = current.indexOf(targetId)
+      if (fromIdx < 0 || toIdx < 0 || fromIdx === toIdx) return current
+      const next = [...current]
+      const [moved] = next.splice(fromIdx, 1)
+      next.splice(toIdx, 0, moved)
+      return next
+    })
+  }
+
   return (
-    <div className="workspace-grid">
+    <div
+      className={`workspace-grid ${resizingSidebar ? 'is-resizing' : ''}`}
+      style={{ '--panel-width': `${sidebarWidth}px` } as CSSProperties}
+    >
       <section className="collection-panel">
+        <div
+          className="pane-resizer pane-resizer-right"
+          role="separator"
+          aria-orientation="vertical"
+          aria-label="Resize collections sidebar"
+          title="Drag to resize · Double-click to reset"
+          onDoubleClick={() => setSidebarWidth(DEFAULT_SIDEBAR_WIDTH)}
+          onPointerDown={(event) => {
+            event.preventDefault()
+            const startX = event.clientX
+            const startWidth = sidebarWidth
+            setResizingSidebar(true)
+            const target = event.currentTarget
+            target.setPointerCapture(event.pointerId)
+            const onMove = (moveEvent: PointerEvent) => {
+              const delta = moveEvent.clientX - startX
+              setSidebarWidth(Math.max(MIN_SIDEBAR_WIDTH, Math.min(MAX_SIDEBAR_WIDTH, Math.round(startWidth + delta))))
+            }
+            const onUp = () => {
+              setResizingSidebar(false)
+              target.removeEventListener('pointermove', onMove)
+              target.removeEventListener('pointerup', onUp)
+              target.removeEventListener('pointercancel', onUp)
+            }
+            target.addEventListener('pointermove', onMove)
+            target.addEventListener('pointerup', onUp)
+            target.addEventListener('pointercancel', onUp)
+          }}
+        />
         <div className="panel-heading">
           <div><h2>Collections</h2></div>
           <div className="panel-heading-actions">
@@ -1462,18 +1569,69 @@ export function CollectionsView({
       <section className={`editor-panel ${!importing && selectedRequest ? 'editor-panel-workbench' : ''}`}>
         {openRequests.length > 0 && !importing && (
           <div className="workbench-tabbar" role="tablist" aria-label="Open request tabs">
-            <div className="workbench-tabs-scroll">
+            <div
+              className="workbench-tabs-scroll"
+              onWheel={(event) => {
+                const el = event.currentTarget
+                if (el.scrollWidth <= el.clientWidth) return
+                if (Math.abs(event.deltaY) > Math.abs(event.deltaX)) {
+                  event.preventDefault()
+                  el.scrollLeft += event.deltaY
+                }
+              }}
+            >
               {openRequests.map((tabReq) => {
                 const isActive = selection?.type === 'request' && selection.id === tabReq.id
                 const isDirty = Boolean(dirtyRequestIds?.has(tabReq.id))
+                const isDropTarget = dropTabId === tabReq.id && draggedTabId !== tabReq.id
                 return (
-                  <div className={`workbench-tab ${isActive ? 'active' : ''}`} key={tabReq.id}>
+                  <div
+                    className={`workbench-tab ${isActive ? 'active' : ''} ${isDropTarget ? 'is-drop-target' : ''}`}
+                    key={tabReq.id}
+                    draggable
+                    onDragStart={(event) => {
+                      setDraggedTabId(tabReq.id)
+                      event.dataTransfer.effectAllowed = 'move'
+                      event.dataTransfer.setData('text/plain', tabReq.id)
+                    }}
+                    onDragOver={(event) => {
+                      if (!draggedTabId || draggedTabId === tabReq.id) return
+                      event.preventDefault()
+                      event.dataTransfer.dropEffect = 'move'
+                      setDropTabId(tabReq.id)
+                    }}
+                    onDragLeave={() => {
+                      if (dropTabId === tabReq.id) setDropTabId(null)
+                    }}
+                    onDrop={(event) => {
+                      event.preventDefault()
+                      const sourceId = draggedTabId || event.dataTransfer.getData('text/plain')
+                      setDraggedTabId(null)
+                      setDropTabId(null)
+                      if (sourceId) reorderTabs(sourceId, tabReq.id)
+                    }}
+                    onDragEnd={() => {
+                      setDraggedTabId(null)
+                      setDropTabId(null)
+                    }}
+                    onMouseDown={(event) => {
+                      if (event.button === 1) {
+                        event.preventDefault()
+                      }
+                    }}
+                    onAuxClick={(event) => {
+                      if (event.button === 1) {
+                        event.preventDefault()
+                        closeRequestTab(tabReq.id)
+                      }
+                    }}
+                  >
                     <button
                       type="button"
                       role="tab"
                       aria-selected={isActive}
                       className="workbench-tab-trigger"
-                      title={`${tabReq.method} ${tabReq.url || tabReq.name}${isDirty ? ' (unsaved)' : ''}`}
+                      title={`${tabReq.method} ${tabReq.url || tabReq.name}${isDirty ? ' (unsaved)' : ''} · Middle-click to close · Drag to reorder`}
                       onClick={() => openRequestInTab(tabReq.id)}
                     >
                       <span className={`method-badge method-${tabReq.method.toLowerCase()}`}>{tabReq.method}</span>
@@ -1492,6 +1650,15 @@ export function CollectionsView({
                   </div>
                 )
               })}
+              <button
+                type="button"
+                className="workbench-tab-add"
+                aria-label="New request tab"
+                title="New request tab"
+                onClick={addQuickRequestTab}
+              >
+                +
+              </button>
             </div>
             {openRequests.length > 1 && (
               <button
@@ -1558,6 +1725,16 @@ export function CollectionsView({
                 <div className="editor-heading">
                   <div><h2>{selectedCollection.name}</h2></div>
                   <div className="button-row">
+                    {onOpenMockServer && (
+                      <button
+                        type="button"
+                        className="button button-secondary"
+                        title="Start a local HTTP mock server for this collection"
+                        onClick={() => onOpenMockServer(selectedCollection.id)}
+                      >
+                        Mock Server
+                      </button>
+                    )}
                     <button
                       type="button"
                       className="button button-secondary"

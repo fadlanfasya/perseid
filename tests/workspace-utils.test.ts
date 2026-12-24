@@ -3,11 +3,15 @@ import {
   cloneCollection,
   cloneFolder,
   cloneRequest,
+  cloneSequenceStep,
   createCollection,
   createFolder,
   createRequest,
+  createSequenceStep,
   findContainer,
   findRequest,
+  findRequestParentId,
+  flattenRequestsWithLocation,
   insertCollectionCopy,
   insertFolderCopy,
   insertRequestCopy,
@@ -91,6 +95,53 @@ describe('workspace editing', () => {
     expect(moveRequest([colA], req1.id, { containerId: folderA.id })).toBe(true)
     expect(colA.requests.map((r) => r.name)).toEqual(['Second'])
     expect(folderA.requests.map((r) => r.name)).toEqual(['Third', 'First'])
+  })
+
+  it('flattens requests with collection and nested folder locations', () => {
+    const colA = createCollection()
+    colA.name = 'Auth API'
+    const folder = createFolder()
+    folder.name = 'OAuth'
+    const nested = createFolder()
+    nested.name = 'Tokens'
+    const reqRoot = createRequest()
+    reqRoot.name = 'Health'
+    const reqNested = createRequest()
+    reqNested.name = 'Refresh'
+    nested.requests.push(reqNested)
+    folder.folders.push(nested)
+    colA.requests.push(reqRoot)
+    colA.folders.push(folder)
+
+    const colB = createCollection()
+    colB.name = 'Billing API'
+    const reqB = createRequest()
+    reqB.name = 'Invoices'
+    colB.requests.push(reqB)
+
+    const entries = flattenRequestsWithLocation([colA, colB])
+    expect(entries.map((entry) => ({
+      name: entry.request.name,
+      collectionName: entry.collectionName,
+      folderPath: entry.folderPath
+    }))).toEqual([
+      { name: 'Health', collectionName: 'Auth API', folderPath: [] },
+      { name: 'Refresh', collectionName: 'Auth API', folderPath: ['OAuth', 'Tokens'] },
+      { name: 'Invoices', collectionName: 'Billing API', folderPath: [] }
+    ])
+
+    expect(findRequestParentId([colA, colB], reqNested.id)).toBe(nested.id)
+    expect(findRequestParentId([colA, colB], reqRoot.id)).toBe(colA.id)
+
+    const step = createSequenceStep(reqRoot.id)
+    step.extractions.push({ id: 'ext-1', variable: 'tok', source: 'json', path: 'token' })
+    step.prompts = [{ id: 'p-1', label: 'OTP', variable: 'otp' }]
+    const stepCopy = cloneSequenceStep(step)
+    expect(stepCopy.id).not.toBe(step.id)
+    expect(stepCopy.extractions[0].id).not.toBe(step.extractions[0].id)
+    expect(stepCopy.assertions[0].id).not.toBe(step.assertions[0].id)
+    expect(stepCopy.prompts?.[0].id).not.toBe(step.prompts[0].id)
+    expect(stepCopy.requestId).toBe(reqRoot.id)
   })
 })
 

@@ -14,8 +14,8 @@ Built with **Go, Wails v2, and native Windows WebView2** — fast startup, tiny 
 
 | Package | Size | Description |
 | --- | --- | --- |
-| **`Perseid Setup 0.1.0.exe`** | **5.2 MB** | Recommended. Per-user NSIS installer (no admin required, custom install path, Start Menu & Desktop shortcuts). Uninstalling preserves workspace data. |
-| **`Perseid-0.1.0-portable.exe`** | **17.9 MB** | Standalone portable executable — run directly without installation. |
+| **`Perseid Setup 0.2.0.exe`** | **5.2 MB** | Recommended. Per-user NSIS installer (no admin required, custom install path, Start Menu & Desktop shortcuts). Uninstalling preserves workspace data. |
+| **`Perseid-0.2.0-portable.exe`** | **17.9 MB** | Standalone portable executable — run directly without installation. |
 
 > **Windows SmartScreen Notice:** Initial Windows builds are unsigned. Verify the SHA-256 checksum listed in `SHA256SUMS.txt` / the release notes, then choose **More info → Run anyway** on first launch.
 
@@ -36,7 +36,7 @@ npx perseid-cli run "Account Provisioning Flow" --junit ./reports/junit.xml --ht
 
 ## Project status
 
-**v0.1.0 released** for Windows x64, with the standalone CLI & MCP server published on npm as [`perseid-cli`](https://www.npmjs.com/package/perseid-cli).
+**v0.2.0 released** for Windows x64, with the standalone CLI & MCP server published on npm as [`perseid-cli`](https://www.npmjs.com/package/perseid-cli).
 
 ## Features
 

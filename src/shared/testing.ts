@@ -72,6 +72,7 @@ export interface StepCondition {
 export interface SequenceStep {
   id: string
   requestId: string
+  disabled?: boolean
   delayMs?: number
   retryCount?: number
   retryDelayMs?: number
@@ -107,6 +108,15 @@ export interface ExtractionResult {
   message?: string
 }
 
+export type StepVariableSource = 'environment' | 'extracted' | 'prompt' | 'data' | 'seed'
+
+export interface StepVariableSnapshot {
+  key: string
+  value?: string
+  source: StepVariableSource
+  redacted: boolean
+}
+
 export interface StepReport {
   stepId: string
   requestId: string
@@ -122,6 +132,7 @@ export interface StepReport {
   response?: ResponseSummary
   assertions: AssertionResult[]
   extractions: ExtractionResult[]
+  variables?: StepVariableSnapshot[]
   error?: string
   historyError?: string
 }

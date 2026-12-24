@@ -12,7 +12,9 @@ import type {
   SequenceDefinition,
   SequenceStep,
   StepCondition,
-  StepReport
+  StepReport,
+  StepVariableSnapshot,
+  StepVariableSource
 } from '../shared/testing'
 import {
   applyBodyFieldOverrides,
@@ -29,6 +31,9 @@ export interface SequenceRunnerOptions {
   collections: Collection[]
   runtime: RuntimeEnvironment
   dataRows?: Array<Record<string, string>>
+  startStepIndex?: number
+  endStepIndex?: number
+  seedVariables?: Record<string, string>
   signal?: AbortSignal
   fetchRequest?: typeof fetch
   onRequestComplete?: (entry: HistoryEntry, secrets: string[]) => Promise<void>
@@ -266,6 +271,30 @@ function makeSkippedStep(
   }
 }
 
+function buildStepVariableSnapshots(
+  envVariables: ReadonlyMap<string, string>,
+  runVariables: ReadonlyMap<string, string>,
+  sources: ReadonlyMap<string, StepVariableSource>,
+  secretKeys: ReadonlySet<string>
+): StepVariableSnapshot[] {
+  const merged = new Map<string, { value: string; source: StepVariableSource }>()
+  for (const [key, value] of envVariables) {
+    merged.set(key, { value, source: 'environment' })
+  }
+  for (const [key, value] of runVariables) {
+    merged.set(key, { value, source: sources.get(key) ?? 'extracted' })
+  }
+  return [...merged.entries()]
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([key, entry]) => {
+      if (secretKeys.has(key)) {
+        return { key, source: entry.source, redacted: true }
+      }
+      const value = entry.value.length > 500 ? `${entry.value.slice(0, 500)}…` : entry.value
+      return { key, value, source: entry.source, redacted: false }
+    })
+}
+
 async function runSingleIteration(
   options: SequenceRunnerOptions,
   secrets: Set<string>,
@@ -275,9 +304,18 @@ async function runSingleIteration(
 ): Promise<{ status: RunReport['status']; steps: StepReport[]; durationMs: number }> {
   const iterStarted = performance.now()
   const runVariables = new Map<string, string>()
+  const variableSources = new Map<string, StepVariableSource>()
+  const secretKeys = new Set<string>(options.runtime.secretKeys ?? [])
+  if (options.seedVariables) {
+    for (const [key, value] of Object.entries(options.seedVariables)) {
+      runVariables.set(key, value)
+      variableSources.set(key, 'seed')
+    }
+  }
   if (seedVariables) {
     for (const [key, value] of Object.entries(seedVariables)) {
       runVariables.set(key, value)
+      variableSources.set(key, 'data')
     }
   }
 
@@ -319,6 +357,45 @@ async function runSingleIteration(
   for (let stepIndex = 0; stepIndex < options.sequence.steps.length; stepIndex += 1) {
     const step = options.sequence.steps[stepIndex]
     const request = findSequenceRequest(options.collections, step.requestId)
+    const outsideRange =
+      (options.startStepIndex !== undefined && stepIndex < options.startStepIndex) ||
+      (options.endStepIndex !== undefined && stepIndex > options.endStepIndex)
+    if (outsideRange) {
+      const reason = 'Skipped (outside selected run range).'
+      steps.push({
+        stepId: step.id,
+        requestId: step.requestId,
+        requestName: request?.name ?? 'Missing request',
+        ...(request ? { requestMethod: request.method, requestUrl: request.url } : {}),
+        status: 'skipped',
+        durationMs: 0,
+        ...(iterationIndex !== undefined ? { iterationIndex } : {}),
+        assertions: [],
+        extractions: [],
+        error: reason
+      })
+      emitProgress(step.id, stepIndex, 'skipped', { durationMs: 0, error: reason })
+      continue
+    }
+
+    if (step.disabled) {
+      const reason = 'Skipped because this step is disabled.'
+      steps.push({
+        stepId: step.id,
+        requestId: step.requestId,
+        requestName: request?.name ?? 'Missing request',
+        ...(request ? { requestMethod: request.method, requestUrl: request.url } : {}),
+        status: 'skipped',
+        durationMs: 0,
+        ...(iterationIndex !== undefined ? { iterationIndex } : {}),
+        assertions: [],
+        extractions: [],
+        error: reason
+      })
+      emitProgress(step.id, stepIndex, 'skipped', { durationMs: 0, error: reason })
+      continue
+    }
+
     if (stopped) {
       const skipped = makeSkippedStep(step, request?.name ?? 'Missing request', iterationIndex, request)
       steps.push(skipped)
@@ -475,6 +552,9 @@ async function runSingleIteration(
               runVariables.set(variableName, filePath)
               runVariables.set(`${variableName}_name`, fileName)
               runVariables.set(`${variableName}_mime`, mimeType)
+              variableSources.set(variableName, 'prompt')
+              variableSources.set(`${variableName}_name`, 'prompt')
+              variableSources.set(`${variableName}_mime`, 'prompt')
             }
             if (bodyField) {
               bodyOverrides.push({ field: bodyField, value: filePath, kind: 'file' })
@@ -487,6 +567,10 @@ async function runSingleIteration(
                 runVariables.set(variableName, encoded.value)
                 runVariables.set(`${variableName}_name`, encoded.fileName)
                 runVariables.set(`${variableName}_mime`, encoded.mimeType)
+                variableSources.set(variableName, 'prompt')
+                variableSources.set(`${variableName}_name`, 'prompt')
+                variableSources.set(`${variableName}_mime`, 'prompt')
+                if (prompt.secret) secretKeys.add(variableName)
               }
               if (prompt.secret && encoded.value) {
                 secrets.add(encoded.value)
@@ -508,6 +592,8 @@ async function runSingleIteration(
         } else {
           if (variableName) {
             runVariables.set(variableName, rawValue)
+            variableSources.set(variableName, 'prompt')
+            if (prompt.secret) secretKeys.add(variableName)
           }
           if (prompt.secret && rawValue) {
             secrets.add(rawValue)
@@ -594,7 +680,7 @@ async function runSingleIteration(
 
       const body = parsedBody(result.response)
       const extractionResults: ExtractionResult[] = []
-      const pendingRunVars = new Map<string, string>()
+      const pendingRunVars = new Map<string, { value: string; secret: boolean }>()
       let extractionFailed = false
       for (const extraction of step.extractions) {
         const value = extractValue(extraction, result.response, body)
@@ -611,7 +697,7 @@ async function runSingleIteration(
         }
 
         const variableValue = toVariableValue(value)
-        pendingRunVars.set(extraction.variable, variableValue)
+        pendingRunVars.set(extraction.variable, { value: variableValue, secret: Boolean(extraction.secret) })
         if (extraction.secret && variableValue) secrets.add(variableValue)
         extractionResults.push({
           extractionId: extraction.id,
@@ -632,8 +718,10 @@ async function runSingleIteration(
 
       // Commit extracted variables on success or on final attempt
       if (!failed || attempt === maxAttempts) {
-        for (const [key, value] of pendingRunVars) {
-          runVariables.set(key, value)
+        for (const [key, entry] of pendingRunVars) {
+          runVariables.set(key, entry.value)
+          variableSources.set(key, 'extracted')
+          if (entry.secret) secretKeys.add(key)
         }
       }
 
@@ -644,8 +732,10 @@ async function runSingleIteration(
       if (attempt < maxAttempts) {
         if (pollDeadline !== undefined && Date.now() >= pollDeadline) {
           pollTimedOut = true
-          for (const [key, value] of pendingRunVars) {
-            runVariables.set(key, value)
+          for (const [key, entry] of pendingRunVars) {
+            runVariables.set(key, entry.value)
+            variableSources.set(key, 'extracted')
+            if (entry.secret) secretKeys.add(key)
           }
           break
         }
@@ -685,6 +775,12 @@ async function runSingleIteration(
       : pollTimedOut
         ? `Polling timed out after ${attempts} attempts (${pollTimeoutMs} ms).`
         : finalResult.response.error
+    const variableSnapshots = buildStepVariableSnapshots(
+      options.runtime.variables,
+      runVariables,
+      variableSources,
+      secretKeys
+    )
     steps.push({
       stepId: step.id,
       requestId: request.id,
@@ -700,6 +796,7 @@ async function runSingleIteration(
       response: finalResult.response,
       assertions: lastAssertions,
       extractions: lastExtractions,
+      ...(variableSnapshots.length > 0 ? { variables: variableSnapshots } : {}),
       ...(stepError ? { error: stepError } : {}),
       ...(historyError ? { historyError } : {})
     })

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"reflect"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -300,9 +301,53 @@ func sleepWithCtx(ctx context.Context, ms int) bool {
 }
 
 type SequenceCallbacks struct {
-	OnProgress func(ev SequenceStepProgressEvent)
-	OnPrompt   func(req SequencePromptRequest) (*SequencePromptResponse, error)
-	OnHistory  func(entry HistoryEntry, secrets []string)
+	OnProgress     func(ev SequenceStepProgressEvent)
+	OnPrompt       func(req SequencePromptRequest) (*SequencePromptResponse, error)
+	OnHistory      func(entry HistoryEntry, secrets []string)
+	StartStepIndex *int
+	EndStepIndex   *int
+	SeedVariables  map[string]string
+}
+
+func buildStepVariableSnapshots(
+	vars map[string]string,
+	sources map[string]string,
+	secretKeys map[string]bool,
+) []StepVariableSnapshot {
+	if len(vars) == 0 {
+		return nil
+	}
+	keys := make([]string, 0, len(vars))
+	for k := range vars {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	out := make([]StepVariableSnapshot, 0, len(keys))
+	for _, k := range keys {
+		src := sources[k]
+		if src == "" {
+			src = "environment"
+		}
+		if secretKeys[k] {
+			out = append(out, StepVariableSnapshot{
+				Key:      k,
+				Source:   src,
+				Redacted: true,
+			})
+			continue
+		}
+		v := vars[k]
+		if len(v) > 500 {
+			v = v[:500] + "…"
+		}
+		out = append(out, StepVariableSnapshot{
+			Key:      k,
+			Value:    v,
+			Source:   src,
+			Redacted: false,
+		})
+	}
+	return out
 }
 
 func ExecuteSequenceRun(
@@ -347,20 +392,84 @@ func ExecuteSequenceRun(
 			iterIdxPtr = &idx
 		}
 
-		runVars := make(map[string]string, len(rt.Variables)+len(row))
+		runVars := make(map[string]string, len(rt.Variables)+len(cb.SeedVariables)+len(row))
+		varSources := make(map[string]string, len(rt.Variables)+len(cb.SeedVariables)+len(row))
+		secretVarKeys := make(map[string]bool, len(rt.SecretKeys))
+		for k, isSec := range rt.SecretKeys {
+			if isSec {
+				secretVarKeys[k] = true
+			}
+		}
 		for k, v := range rt.Variables {
 			runVars[k] = v
+			varSources[k] = "environment"
+		}
+		for k, v := range cb.SeedVariables {
+			runVars[k] = v
+			varSources[k] = "seed"
 		}
 		for k, v := range row {
 			runVars[k] = v
+			varSources[k] = "data"
 		}
 
 		halted := false
 		for stepIdx, step := range seq.Steps {
 			reqDef := FindSequenceRequest(collections, step.RequestID)
 			reqName := "Missing request"
+			reqMethod := ""
+			reqURL := ""
 			if reqDef != nil {
 				reqName = reqDef.Name
+				reqMethod = reqDef.Method
+				reqURL = reqDef.URL
+			}
+
+			if (cb.StartStepIndex != nil && stepIdx < *cb.StartStepIndex) ||
+				(cb.EndStepIndex != nil && stepIdx > *cb.EndStepIndex) {
+				reason := "Skipped (outside selected run range)."
+				sr := StepReport{
+					StepID:         step.ID,
+					RequestID:      step.RequestID,
+					RequestName:    reqName,
+					RequestMethod:  reqMethod,
+					RequestURL:     reqURL,
+					Status:         "skipped",
+					IterationIndex: iterIdxPtr,
+					Extractions:    []ExtractionResult{},
+					Assertions:     []AssertionResult{},
+					Error:          reason,
+				}
+				iterSteps = append(iterSteps, sr)
+				emitProgress(SequenceStepProgressEvent{
+					RunID: runID, SequenceID: seq.ID, StepID: step.ID, StepIndex: stepIdx,
+					TotalSteps: totalSteps, Phase: "skipped", IterationIndex: iterIdxPtr, TotalIterations: totalIters,
+					Error: reason,
+				})
+				continue
+			}
+
+			if step.Disabled {
+				reason := "Skipped because this step is disabled."
+				sr := StepReport{
+					StepID:         step.ID,
+					RequestID:      step.RequestID,
+					RequestName:    reqName,
+					RequestMethod:  reqMethod,
+					RequestURL:     reqURL,
+					Status:         "skipped",
+					IterationIndex: iterIdxPtr,
+					Extractions:    []ExtractionResult{},
+					Assertions:     []AssertionResult{},
+					Error:          reason,
+				}
+				iterSteps = append(iterSteps, sr)
+				emitProgress(SequenceStepProgressEvent{
+					RunID: runID, SequenceID: seq.ID, StepID: step.ID, StepIndex: stepIdx,
+					TotalSteps: totalSteps, Phase: "skipped", IterationIndex: iterIdxPtr, TotalIterations: totalIters,
+					Error: reason,
+				})
+				continue
 			}
 
 			if ctx.Err() != nil {
@@ -548,8 +657,12 @@ func ExecuteSequenceRun(
 					}
 					if p.Variable != "" {
 						runVars[p.Variable] = val
-						if p.Secret && val != "" {
-							allSecrets = append(allSecrets, val)
+						varSources[p.Variable] = "prompt"
+						if p.Secret {
+							secretVarKeys[p.Variable] = true
+							if val != "" {
+								allSecrets = append(allSecrets, val)
+							}
 						}
 					}
 				}
@@ -668,8 +781,12 @@ func ExecuteSequenceRun(
 					if ok {
 						strVal := toVarString(val)
 						runVars[ext.Variable] = strVal
-						if ext.Secret && strVal != "" {
-							allSecrets = append(allSecrets, strVal)
+						varSources[ext.Variable] = "extracted"
+						if ext.Secret {
+							secretVarKeys[ext.Variable] = true
+							if strVal != "" {
+								allSecrets = append(allSecrets, strVal)
+							}
 						}
 						er := ExtractionResult{
 							ExtractionID: ext.ID,
@@ -757,6 +874,10 @@ func ExecuteSequenceRun(
 			if lastAssertions == nil {
 				lastAssertions = []AssertionResult{}
 			}
+			var varSnapshots []StepVariableSnapshot
+			if totalIters <= 200 || iterIdx < 100 || status != "passed" {
+				varSnapshots = buildStepVariableSnapshots(runVars, varSources, secretVarKeys)
+			}
 			sr := StepReport{
 				StepID:         step.ID,
 				RequestID:      step.RequestID,
@@ -772,6 +893,7 @@ func ExecuteSequenceRun(
 				Response:       &respCopy,
 				Extractions:    lastExtractions,
 				Assertions:     lastAssertions,
+				Variables:      varSnapshots,
 				Error:          stepErr,
 			}
 			iterSteps = append(iterSteps, sr)

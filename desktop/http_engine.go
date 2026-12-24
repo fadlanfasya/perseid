@@ -183,6 +183,13 @@ func ExecuteHTTPRequest(
 		} else {
 			headers.Set(keyName, val)
 		}
+	case "oauth2":
+		prefix, tok, oauthErr := ResolveOAuth2Token(ctx, effectiveReq.Auth, vars, rt)
+		if oauthErr != nil {
+			return fail(oauthErr.Error(), false)
+		}
+		redactions = append(redactions, tok)
+		headers.Set("Authorization", prefix+" "+tok)
 	}
 
 	parsedURL.RawQuery = q.Encode()

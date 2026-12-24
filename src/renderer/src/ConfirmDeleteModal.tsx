@@ -1,7 +1,7 @@
 import { useEffect, useRef } from 'react'
 
 export interface DeleteConfirmationTarget {
-  kind: 'collection' | 'folder' | 'request'
+  kind: 'collection' | 'folder' | 'request' | 'sequence'
   id: string
   name: string
   detail: string
@@ -36,7 +36,9 @@ export function ConfirmDeleteModal({ target, onCancel, onConfirm }: ConfirmDelet
       ? 'Delete collection'
       : target.kind === 'folder'
         ? 'Delete folder'
-        : 'Delete request'
+        : target.kind === 'sequence'
+          ? 'Delete sequence'
+          : 'Delete request'
 
   return (
     <div

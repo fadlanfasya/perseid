@@ -1,9 +1,208 @@
 import { useMemo, useState, type ReactNode } from 'react'
-import type { ResponseSummary } from '../../shared/domain'
+import type { ResponseExample, ResponseSummary } from '../../shared/domain'
 import type { ScriptExecutionSummary, ScriptPhaseResult } from '../../shared/ipc'
 import { buildSetVariableScript, extractJsonPaths } from '../../shared/json-paths'
 import { computeLineDiff } from '../../shared/text-diff'
 import { HighlightedCode } from './CodeHighlight'
+import type { UpdateVariableFn } from './VariablePopover'
+import { createId } from './workspace-utils'
+
+const SECRET_NAME_PATTERN = /(jwt|token|secret|password|passwd|apikey|api_key|authorization|session)/i
+
+function sanitizeSuggestedVar(dotPath: string): { name: string; secret: boolean } {
+  const segments = dotPath.split('.').filter(Boolean)
+  const rawLeaf = segments[segments.length - 1] ?? 'value'
+  const leaf = /^\d+$/.test(rawLeaf) && segments.length >= 2 ? segments[segments.length - 2] : rawLeaf
+  const cleaned = leaf.replace(/[^A-Za-z0-9_$]+/g, '_').replace(/^_+|_+$/g, '')
+  const name = !cleaned ? 'value' : /^[0-9]/.test(cleaned) ? `v_${cleaned}` : cleaned
+  return { name, secret: SECRET_NAME_PATTERN.test(name) }
+}
+
+function serializeRawValue(value: unknown): string {
+  if (value === null) return ''
+  if (typeof value === 'string') return value
+  if (typeof value === 'number' || typeof value === 'boolean') return String(value)
+  try {
+    return JSON.stringify(value)
+  } catch {
+    return String(value)
+  }
+}
+
+function getValueAtDotPath(root: unknown, dotPath: string): unknown {
+  let curr = root
+  for (const part of dotPath.split('.').filter(Boolean)) {
+    if (Array.isArray(curr) && /^\d+$/.test(part)) {
+      curr = curr[Number(part)]
+    } else if (curr !== null && typeof curr === 'object' && Object.hasOwn(curr, part)) {
+      curr = (curr as Record<string, unknown>)[part]
+    } else {
+      return undefined
+    }
+  }
+  return curr
+}
+
+interface SelectedJsonNode {
+  path: string
+  value: unknown
+  suggestedVarName: string
+  suggestedSecret: boolean
+}
+
+function JsonTreeNode({
+  label,
+  value,
+  path,
+  depth,
+  selectedPath,
+  onSelect
+}: {
+  label?: string
+  value: unknown
+  path: string
+  depth: number
+  selectedPath: string | null
+  onSelect: (node: SelectedJsonNode) => void
+}) {
+  const isArray = Array.isArray(value)
+  const isObject = value !== null && typeof value === 'object' && !isArray
+  const isContainer = isArray || isObject
+  const [expanded, setExpanded] = useState(depth < 2)
+  const entries = isArray
+    ? (value as unknown[]).map((v, i) => [String(i), v] as const)
+    : isObject
+      ? Object.entries(value as Record<string, unknown>)
+      : []
+
+  const isSelected = Boolean(path) && selectedPath === path
+  const handleSelect = () => {
+    if (!path) return
+    const suggested = sanitizeSuggestedVar(path)
+    onSelect({
+      path,
+      value,
+      suggestedVarName: suggested.name,
+      suggestedSecret: suggested.secret
+    })
+  }
+
+  if (!isContainer) {
+    const valClass =
+      value === null
+        ? 'json-val-null'
+        : typeof value === 'string'
+          ? 'json-val-string'
+          : typeof value === 'number'
+            ? 'json-val-number'
+            : 'json-val-bool'
+    const displayVal =
+      typeof value === 'string'
+        ? JSON.stringify(value.length > 160 ? `${value.slice(0, 160)}…` : value)
+        : String(value)
+
+    return (
+      <div
+        className={`json-tree-row ${isSelected ? 'is-selected' : ''}`}
+        style={{ paddingLeft: `${depth * 14 + 6}px` }}
+        role="button"
+        tabIndex={0}
+        title={`Click to copy path (${path}) or save as variable`}
+        onClick={handleSelect}
+        onKeyDown={(event) => {
+          if (event.key === 'Enter' || event.key === ' ') {
+            event.preventDefault()
+            handleSelect()
+          }
+        }}
+      >
+        <span className="json-tree-spacer" aria-hidden="true" />
+        {label !== undefined && (
+          <span className="json-tree-key">
+            {/^\d+$/.test(label) ? `[${label}]` : `"${label}"`}
+            <span className="json-tree-colon">: </span>
+          </span>
+        )}
+        <span className={`json-tree-val ${valClass}`}>{displayVal}</span>
+      </div>
+    )
+  }
+
+  const openBracket = isArray ? '[' : '{'
+  const closeBracket = isArray ? ']' : '}'
+  const summary = isArray ? `${entries.length} items` : `${entries.length} keys`
+
+  return (
+    <div className="json-tree-branch">
+      <div
+        className={`json-tree-row ${isSelected ? 'is-selected' : ''}`}
+        style={{ paddingLeft: `${depth * 14 + 6}px` }}
+      >
+        <button
+          type="button"
+          className="json-tree-toggle"
+          aria-expanded={expanded}
+          aria-label={`${expanded ? 'Collapse' : 'Expand'} ${label ?? 'root'}`}
+          onClick={() => setExpanded((e) => !e)}
+        >
+          {expanded ? '▾' : '▸'}
+        </button>
+        <span
+          className="json-tree-label-hit"
+          role={path ? 'button' : undefined}
+          tabIndex={path ? 0 : undefined}
+          onClick={handleSelect}
+          onKeyDown={(event) => {
+            if (path && (event.key === 'Enter' || event.key === ' ')) {
+              event.preventDefault()
+              handleSelect()
+            }
+          }}
+        >
+          {label !== undefined && (
+            <span className="json-tree-key">
+              {/^\d+$/.test(label) ? `[${label}]` : `"${label}"`}
+              <span className="json-tree-colon">: </span>
+            </span>
+          )}
+          <span className="json-tree-bracket">{openBracket}</span>
+          {!expanded && (
+            <>
+              <span className="json-tree-summary"> {summary} </span>
+              <span className="json-tree-bracket">{closeBracket}</span>
+            </>
+          )}
+        </span>
+      </div>
+      {expanded && (
+        <>
+          {entries.slice(0, 200).map(([childKey, childVal]) => {
+            const childPath = path ? `${path}.${childKey}` : childKey
+            return (
+              <JsonTreeNode
+                key={childPath}
+                label={childKey}
+                value={childVal}
+                path={childPath}
+                depth={depth + 1}
+                selectedPath={selectedPath}
+                onSelect={onSelect}
+              />
+            )
+          })}
+          {entries.length > 200 && (
+            <div className="json-tree-truncated" style={{ paddingLeft: `${(depth + 1) * 14 + 22}px` }}>
+              … {entries.length - 200} more entries (use JSON Paths tab to filter)
+            </div>
+          )}
+          <div className="json-tree-close" style={{ paddingLeft: `${depth * 14 + 22}px` }}>
+            <span className="json-tree-bracket">{closeBracket}</span>
+          </div>
+        </>
+      )}
+    </div>
+  )
+}
 
 function formatBytes(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`
@@ -115,13 +314,27 @@ interface ResponseViewerProps {
   previousResponse?: ResponseSummary | null
   scriptResult?: ScriptExecutionSummary
   onInsertPostScript?: (code: string, label: string) => void
+  onUpdateVariable?: UpdateVariableFn
+  onSaveExample?: (example: ResponseExample) => void
+  onNotify?: (message: string) => void
 }
 
 type ResponseTabId = 'body' | 'preview' | 'paths' | 'diff' | 'headers' | 'scripts'
 
-export function ResponseViewer({ response, previousResponse, scriptResult, onInsertPostScript }: ResponseViewerProps) {
+export function ResponseViewer({
+  response,
+  previousResponse,
+  scriptResult,
+  onInsertPostScript,
+  onUpdateVariable,
+  onSaveExample,
+  onNotify
+}: ResponseViewerProps) {
   const [tab, setTab] = useState<ResponseTabId>('body')
+  const [bodyViewMode, setBodyViewMode] = useState<'raw' | 'tree'>('raw')
+  const [selectedJsonNode, setSelectedJsonNode] = useState<SelectedJsonNode | null>(null)
   const [copied, setCopied] = useState(false)
+  const [savedExampleFlash, setSavedExampleFlash] = useState(false)
   const [bodySearch, setBodySearch] = useState('')
   const [pathFilter, setPathFilter] = useState('')
   const [copiedPathAction, setCopiedPathAction] = useState<string | null>(null)
@@ -148,6 +361,18 @@ export function ResponseViewer({ response, previousResponse, scriptResult, onIns
   const isHtmlPreview = contentType.includes('text/html') && Boolean(response?.bodyPreview)
   const isImagePreview = Boolean(response?.bodyDataUrl)
   const hasPreview = isHtmlPreview || isImagePreview
+
+  const parsedJson = useMemo<unknown | null>(() => {
+    const raw = response?.bodyPreview?.trim()
+    if (!raw) return null
+    try {
+      const parsed = JSON.parse(raw) as unknown
+      return parsed !== null && typeof parsed === 'object' ? parsed : null
+    } catch {
+      return null
+    }
+  }, [response?.bodyPreview])
+  const hasJsonTree = parsedJson !== null
 
   const jsonPaths = useMemo(
     () => (response?.bodyPreview ? extractJsonPaths(response.bodyPreview) : []),
@@ -218,6 +443,13 @@ export function ResponseViewer({ response, previousResponse, scriptResult, onIns
     })
   }
 
+  function saveExtractedToEnv(varName: string, rawVal: unknown, secret: boolean) {
+    if (!onUpdateVariable) return
+    const serialized = serializeRawValue(rawVal)
+    onUpdateVariable(varName, serialized, { secret })
+    onNotify?.(`Saved {{${varName}}} to active environment${secret ? ' (secret)' : ''}.`)
+  }
+
   return (
     <section className="response-panel">
       <div className="response-panel-heading">
@@ -231,6 +463,29 @@ export function ResponseViewer({ response, previousResponse, scriptResult, onIns
           <span className="response-metric">{response.durationMs.toFixed(0)} ms</span>
           <span className="response-metric">{formatBytes(response.sizeBytes)}</span>
           {response.truncated && <span className="response-truncated">5 MB cap</span>}
+          {onSaveExample && response.status !== undefined && !response.error && (
+            <button
+              type="button"
+              className="button button-small button-secondary"
+              title="Save this response as a reusable example on this request (shown in Docs & Git YAML)"
+              onClick={() => {
+                const status = response.status ?? 200
+                const label = `${status} ${successful ? 'OK' : 'Error'}`
+                onSaveExample({
+                  id: createId(),
+                  name: label,
+                  status,
+                  headers: { ...safeHeaders },
+                  body: formattedBody,
+                  createdAt: new Date().toISOString()
+                })
+                setSavedExampleFlash(true)
+                window.setTimeout(() => setSavedExampleFlash(false), 1500)
+              }}
+            >
+              {savedExampleFlash ? 'Saved!' : 'Save example'}
+            </button>
+          )}
         </div>
       </div>
       <div className="response-tabs">
@@ -326,17 +581,42 @@ export function ResponseViewer({ response, previousResponse, scriptResult, onIns
         </div>
         {activeTab === 'body' && formattedBody && (
           <div className="response-body-tools">
-            <input
-              className="response-search-input"
-              aria-label="Search response body"
-              placeholder="Search body…"
-              value={bodySearch}
-              onChange={(event) => setBodySearch(event.target.value)}
-            />
-            {searchResult && (
-              <span className="response-search-count" role="status">
-                {searchResult.count} {searchResult.count === 1 ? 'match' : 'matches'}
-              </span>
+            {hasJsonTree && (
+              <div className="response-view-toggle" role="group" aria-label="Body view mode">
+                <button
+                  type="button"
+                  className={bodyViewMode === 'raw' ? 'active' : ''}
+                  aria-pressed={bodyViewMode === 'raw'}
+                  onClick={() => setBodyViewMode('raw')}
+                >
+                  Raw
+                </button>
+                <button
+                  type="button"
+                  className={bodyViewMode === 'tree' ? 'active' : ''}
+                  aria-pressed={bodyViewMode === 'tree'}
+                  title="Interactive JSON tree — click any field to copy path or save variable"
+                  onClick={() => setBodyViewMode('tree')}
+                >
+                  Tree
+                </button>
+              </div>
+            )}
+            {bodyViewMode === 'raw' && (
+              <>
+                <input
+                  className="response-search-input"
+                  aria-label="Search response body"
+                  placeholder="Search body…"
+                  value={bodySearch}
+                  onChange={(event) => setBodySearch(event.target.value)}
+                />
+                {searchResult && (
+                  <span className="response-search-count" role="status">
+                    {searchResult.count} {searchResult.count === 1 ? 'match' : 'matches'}
+                  </span>
+                )}
+              </>
             )}
             <button type="button" className="button button-small button-secondary copy-body-button" onClick={copyBody}>
               {copied ? 'Copied' : 'Copy'}
@@ -353,7 +633,79 @@ export function ResponseViewer({ response, previousResponse, scriptResult, onIns
           <div className="response-error" role="alert">Error: {response.error}</div>
         ) : activeTab === 'body' ? (
           formattedBody ? (
-            searchResult ? (
+            hasJsonTree && bodyViewMode === 'tree' ? (
+              <div className="json-tree-pane">
+                {selectedJsonNode ? (
+                  <div className="json-tree-inspector-bar" role="region" aria-label="Selected JSON field actions">
+                    <div className="json-tree-inspector-path">
+                      <code>{selectedJsonNode.path}</code>
+                      <span>{serializeRawValue(selectedJsonNode.value).slice(0, 80)}</span>
+                    </div>
+                    <div className="json-tree-inspector-actions">
+                      <button
+                        type="button"
+                        className="button button-small button-secondary"
+                        onClick={() => copyText(selectedJsonNode.path, `tree-path:${selectedJsonNode.path}`)}
+                      >
+                        {copiedPathAction === `tree-path:${selectedJsonNode.path}` ? 'Copied' : 'Copy path'}
+                      </button>
+                      <button
+                        type="button"
+                        className="button button-small button-secondary"
+                        onClick={() => copyText(serializeRawValue(selectedJsonNode.value), `tree-val:${selectedJsonNode.path}`)}
+                      >
+                        {copiedPathAction === `tree-val:${selectedJsonNode.path}` ? 'Copied' : 'Copy value'}
+                      </button>
+                      {onUpdateVariable && (
+                        <button
+                          type="button"
+                          className="button button-small"
+                          title={`Save immediately to active environment as {{${selectedJsonNode.suggestedVarName}}}`}
+                          onClick={() =>
+                            saveExtractedToEnv(
+                              selectedJsonNode.suggestedVarName,
+                              selectedJsonNode.value,
+                              selectedJsonNode.suggestedSecret
+                            )
+                          }
+                        >
+                          Set {`{{${selectedJsonNode.suggestedVarName}}}`}
+                        </button>
+                      )}
+                      {onInsertPostScript && (
+                        <button
+                          type="button"
+                          className="button button-small button-secondary"
+                          title={`Append post-response script for {{${selectedJsonNode.suggestedVarName}}}`}
+                          onClick={() => {
+                            const code = buildSetVariableScript(selectedJsonNode.path, {
+                              variableName: selectedJsonNode.suggestedVarName,
+                              secret: selectedJsonNode.suggestedSecret
+                            })
+                            onInsertPostScript(code, selectedJsonNode.suggestedVarName)
+                          }}
+                        >
+                          + Script
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                ) : (
+                  <div className="json-tree-hint">
+                    Click any field below to copy its dot-path, copy its value, or save it to the active environment.
+                  </div>
+                )}
+                <div className="json-tree-scroll">
+                  <JsonTreeNode
+                    value={parsedJson}
+                    path=""
+                    depth={0}
+                    selectedPath={selectedJsonNode?.path ?? null}
+                    onSelect={setSelectedJsonNode}
+                  />
+                </div>
+              </div>
+            ) : searchResult ? (
               <pre className="response-body response-body-search"><code>{searchResult.nodes}</code></pre>
             ) : (
               <HighlightedCode className="response-body" value={formattedBody} />
@@ -414,7 +766,9 @@ export function ResponseViewer({ response, previousResponse, scriptResult, onIns
                 <div className="response-blank">No JSON paths match "{pathFilter}".</div>
               ) : filteredPaths.map((entry) => {
                 const pathKey = `path:${entry.path}`
+                const valKey = `val:${entry.path}`
                 const scriptKey = `script:${entry.path}`
+                const rawVal = parsedJson !== null ? getValueAtDotPath(parsedJson, entry.path) : undefined
                 const scriptCode = buildSetVariableScript(entry.path, {
                   variableName: entry.suggestedVarName,
                   secret: entry.suggestedSecret
@@ -434,6 +788,26 @@ export function ResponseViewer({ response, previousResponse, scriptResult, onIns
                       >
                         {copiedPathAction === pathKey ? 'Copied' : 'Copy path'}
                       </button>
+                      {rawVal !== undefined && (
+                        <button
+                          type="button"
+                          className="button button-small button-secondary"
+                          title="Copy raw value"
+                          onClick={() => copyText(serializeRawValue(rawVal), valKey)}
+                        >
+                          {copiedPathAction === valKey ? 'Copied' : 'Copy val'}
+                        </button>
+                      )}
+                      {onUpdateVariable && rawVal !== undefined && (
+                        <button
+                          type="button"
+                          className="button button-small button-secondary"
+                          title={`Save value immediately to active environment as {{${entry.suggestedVarName}}}`}
+                          onClick={() => saveExtractedToEnv(entry.suggestedVarName, rawVal, entry.suggestedSecret)}
+                        >
+                          Set env
+                        </button>
+                      )}
                       <button
                         type="button"
                         className="button button-small button-secondary"

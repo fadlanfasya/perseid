@@ -1,4 +1,4 @@
-import type { Collection, CookieEntry, Environment, FileEncodingMode, HistoryEntry, HttpMethod, RequestDefinition, ResponseSummary, WorkspaceSettings } from './domain'
+import type { AuthConfig, Collection, CookieEntry, Environment, FileEncodingMode, HistoryEntry, HttpMethod, RequestDefinition, ResponseSummary, WorkspaceSettings } from './domain'
 import type { WorkspaceData } from './storage'
 import type { RunReport, SequenceDefinition, StepInputPrompt } from './testing'
 
@@ -38,6 +38,20 @@ export interface McpServerTestResult {
   error?: string
 }
 
+export interface UpdateCheckResult {
+  ok: boolean
+  currentVersion: string
+  latestVersion?: string
+  updateAvailable: boolean
+  releaseName?: string
+  releaseUrl?: string
+  downloadUrl?: string
+  publishedAt?: string
+  notes?: string
+  checkedAt?: string
+  error?: string
+}
+
 export interface AppInfo {
   name: string
   version: string
@@ -50,6 +64,21 @@ export interface SaveWorkspaceInput {
   sequences: SequenceDefinition[]
   settings: WorkspaceSettings
   secretChanges: Record<string, string | null>
+}
+
+export interface FetchOAuth2TokenInput {
+  auth: Extract<AuthConfig, { type: 'oauth2' }>
+}
+
+export interface FetchOAuth2TokenResult {
+  ok: boolean
+  tokenType?: string
+  scope?: string
+  expiresIn?: number
+  expiresAt?: string
+  hasRefreshToken?: boolean
+  accessTokenPreview?: string
+  error?: string
 }
 
 export interface ExecuteRequestInput {
@@ -98,6 +127,9 @@ export interface ExecuteSequenceInput {
   sequenceId: string
   dataRows?: Array<Record<string, string>>
   dataFilePath?: string
+  startStepIndex?: number
+  endStepIndex?: number
+  seedVariables?: Record<string, string>
 }
 
 export interface SequencePromptRequest {
@@ -336,6 +368,179 @@ export interface OpenApiExportResult {
 
 export type ExportOpenApiResult = string
 
+export interface SequenceLoadTestInput {
+  runId: string
+  sequenceId: string
+  concurrency: number
+  iterations: number
+  thinkTimeMs?: number
+}
+
+export interface SequenceLoadProgressEvent {
+  runId: string
+  sequenceId: string
+  completedIterations: number
+  totalIterations: number
+  passedIterations: number
+  failedIterations: number
+  totalRequests: number
+  failedRequests: number
+  elapsedMs: number
+  currentRps: number
+  p50Ms: number
+  p95Ms: number
+  p99Ms: number
+}
+
+export interface LoadTestHistogramBucket {
+  label: string
+  count: number
+}
+
+export interface LoadTestStepMetric {
+  stepId: string
+  requestName: string
+  method?: string
+  count: number
+  passed: number
+  failed: number
+  errorRate: number
+  minMs: number
+  avgMs: number
+  p50Ms: number
+  p95Ms: number
+  p99Ms: number
+  maxMs: number
+}
+
+export interface SequenceLoadTestResult {
+  runId: string
+  sequenceId: string
+  sequenceName: string
+  concurrency: number
+  iterations: number
+  completedIterations: number
+  passedIterations: number
+  failedIterations: number
+  cancelled: boolean
+  durationMs: number
+  totalRequests: number
+  failedRequests: number
+  errorRate: number
+  rps: number
+  minMs: number
+  avgMs: number
+  p50Ms: number
+  p95Ms: number
+  p99Ms: number
+  maxMs: number
+  histogram: LoadTestHistogramBucket[]
+  steps: LoadTestStepMetric[]
+  sampleErrors: string[]
+}
+
+export interface StartMockServerInput {
+  collectionId: string
+  port: number
+  latencyMs?: number
+  enableCors: boolean
+}
+
+export interface MockRouteSummary {
+  method: string
+  path: string
+  requestId: string
+  requestName: string
+  exampleCount: number
+  statuses: number[]
+}
+
+export interface MockRequestLog {
+  id: string
+  timestamp: string
+  method: string
+  path: string
+  query?: string
+  status: number
+  matched: boolean
+  matchedRoute?: string
+  matchedRequestName?: string
+  exampleName?: string
+  durationMs: number
+}
+
+export interface MockServerStatus {
+  running: boolean
+  collectionId?: string
+  collectionName?: string
+  port?: number
+  baseUrl?: string
+  latencyMs?: number
+  enableCors: boolean
+  routes: MockRouteSummary[]
+  recentLogs: MockRequestLog[]
+  error?: string
+}
+
+export interface GrpcMethodSummary {
+  service: string
+  method: string
+  fullName: string
+  inputType: string
+  outputType: string
+  clientStreaming: boolean
+  serverStreaming: boolean
+  sampleRequest: string
+}
+
+export interface GrpcServiceSummary {
+  name: string
+  methods: GrpcMethodSummary[]
+}
+
+export interface GrpcSchemaResult {
+  ok: boolean
+  source?: 'reflection' | 'proto'
+  services: GrpcServiceSummary[]
+  error?: string
+}
+
+export interface GrpcReflectInput {
+  address: string
+  useTls: boolean
+  allowInsecureTls?: boolean
+  metadata?: Record<string, string>
+}
+
+export interface GrpcLoadProtoInput {
+  content: string
+  fileName?: string
+}
+
+export interface GrpcInvokeInput {
+  address: string
+  useTls: boolean
+  allowInsecureTls?: boolean
+  service: string
+  method: string
+  payloadJson: string
+  metadata?: Record<string, string>
+  timeoutMs?: number
+}
+
+export interface GrpcInvokeResult {
+  ok: boolean
+  grpcStatus: number
+  grpcStatusText: string
+  grpcMessage?: string
+  durationMs: number
+  sizeBytes: number
+  responseJson: string
+  responseHeaders: Record<string, string>
+  responseTrailers: Record<string, string>
+  error?: string
+}
+
 export interface RealtimeConnectInput {
   sessionId: string
   protocol: 'ws' | 'sse'
@@ -360,15 +565,28 @@ export interface RealtimeStreamEvent {
 
 export interface PerseidBridge {
   getAppInfo(): Promise<AppInfo>
+  checkForUpdates?(): Promise<UpdateCheckResult>
+  openExternalUrl?(url: string): Promise<boolean>
   getWorkspace(): Promise<WorkspaceData>
   saveWorkspace(input: SaveWorkspaceInput): Promise<WorkspaceData>
   executeRequest(input: ExecuteRequestInput): Promise<ExecuteRequestResult>
   cancelRequest(runId: string): Promise<boolean>
+  fetchOAuth2Token?(input: FetchOAuth2TokenInput): Promise<FetchOAuth2TokenResult>
+  clearOAuth2Tokens?(): Promise<void>
   getHistory(): Promise<HistoryEntry[]>
   clearHistory(): Promise<void>
   getCookies(): Promise<CookieEntry[]>
   clearCookies(): Promise<void>
   executeSequence(input: ExecuteSequenceInput): Promise<RunReport>
+  runSequenceLoadTest?(input: SequenceLoadTestInput): Promise<SequenceLoadTestResult>
+  onSequenceLoadProgress?(listener: (progress: SequenceLoadProgressEvent) => void): () => void
+  startMockServer?(input: StartMockServerInput): Promise<MockServerStatus>
+  stopMockServer?(): Promise<MockServerStatus>
+  getMockServerStatus?(): Promise<MockServerStatus>
+  onMockServerLog?(listener: (log: MockRequestLog) => void): () => void
+  grpcLoadProto?(input: GrpcLoadProtoInput): Promise<GrpcSchemaResult>
+  grpcReflect?(input: GrpcReflectInput): Promise<GrpcSchemaResult>
+  grpcInvoke?(input: GrpcInvokeInput): Promise<GrpcInvokeResult>
   onSequencePrompt(listener: (prompt: SequencePromptRequest) => void): () => void
   submitSequencePrompt(input: SequencePromptResponse): Promise<boolean>
   onSequenceProgress(listener: (progress: SequenceStepProgressEvent) => void): () => void

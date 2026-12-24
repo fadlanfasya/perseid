@@ -125,7 +125,44 @@ function validateAuth(value: unknown, path: string): void {
     }
     return
   }
+  if (value.type === 'oauth2') {
+    if (!['client_credentials', 'authorization_code_pkce'].includes(value.grantType as string)) {
+      throw new Error(`Invalid workspace: ${path}.grantType is unsupported.`)
+    }
+    if (value.tokenUrl === undefined) value.tokenUrl = ''
+    if (value.clientId === undefined) value.clientId = ''
+    assertString(value.tokenUrl, `${path}.tokenUrl`)
+    assertString(value.clientId, `${path}.clientId`)
+    if (value.authUrl !== undefined) assertString(value.authUrl, `${path}.authUrl`)
+    if (value.redirectUri !== undefined) assertString(value.redirectUri, `${path}.redirectUri`)
+    if (value.clientSecretId !== undefined) assertString(value.clientSecretId, `${path}.clientSecretId`)
+    if (value.scope !== undefined) assertString(value.scope, `${path}.scope`)
+    if (value.audience !== undefined) assertString(value.audience, `${path}.audience`)
+    if (value.headerPrefix !== undefined) assertString(value.headerPrefix, `${path}.headerPrefix`)
+    if (value.clientAuth !== undefined && !['body', 'header'].includes(value.clientAuth as string)) {
+      throw new Error(`Invalid workspace: ${path}.clientAuth is unsupported.`)
+    }
+    if (value.tokenSecretId !== undefined) assertString(value.tokenSecretId, `${path}.tokenSecretId`)
+    return
+  }
   throw new Error(`Invalid workspace: ${path}.type is unsupported.`)
+}
+
+function validateResponseExamples(value: unknown, path: string): void {
+  assertArray(value, path)
+  value.forEach((entry, index) => {
+    const entryPath = `${path}[${index}]`
+    assertRecord(entry, entryPath)
+    assertString(entry.id, `${entryPath}.id`)
+    assertString(entry.name, `${entryPath}.name`)
+    assertInteger(entry.status, `${entryPath}.status`, 100, 599)
+    assertRecord(entry.headers, `${entryPath}.headers`)
+    for (const [k, v] of Object.entries(entry.headers)) {
+      assertString(v, `${entryPath}.headers.${k}`)
+    }
+    assertString(entry.body, `${entryPath}.body`)
+    assertString(entry.createdAt, `${entryPath}.createdAt`)
+  })
 }
 
 function validateScripts(value: unknown, path: string): void {
@@ -169,6 +206,7 @@ function validateRequest(value: unknown, path: string): void {
   validateRequestBody(value.body, `${path}.body`)
   if (value.files !== undefined) validateFileBindings(value.files, `${path}.files`)
   if (value.scripts !== undefined) validateScripts(value.scripts, `${path}.scripts`)
+  if (value.examples !== undefined) validateResponseExamples(value.examples, `${path}.examples`)
   assertInteger(value.timeoutMs, `${path}.timeoutMs`, 1_000, 300_000)
 }
 
@@ -306,6 +344,7 @@ function validateSequenceStep(value: unknown, path: string): asserts value is Se
   assertRecord(value, path)
   assertString(value.id, `${path}.id`)
   assertString(value.requestId, `${path}.requestId`)
+  if (value.disabled !== undefined) assertBoolean(value.disabled, `${path}.disabled`)
   if (value.delayMs !== undefined) assertInteger(value.delayMs, `${path}.delayMs`, 0, 300000)
   if (value.retryCount !== undefined) assertInteger(value.retryCount, `${path}.retryCount`, 0, 10)
   if (value.retryDelayMs !== undefined) assertInteger(value.retryDelayMs, `${path}.retryDelayMs`, 0, 60000)
@@ -355,6 +394,14 @@ export function validateExecuteSequenceInput(value: unknown): asserts value is E
         assertString(entry, `sequence execution.dataRows[${index}].${key}`)
       }
     })
+  }
+  if (value.startStepIndex !== undefined) assertInteger(value.startStepIndex, 'sequence execution.startStepIndex', 0, 10000)
+  if (value.endStepIndex !== undefined) assertInteger(value.endStepIndex, 'sequence execution.endStepIndex', 0, 10000)
+  if (value.seedVariables !== undefined) {
+    assertRecord(value.seedVariables, 'sequence execution.seedVariables')
+    for (const [key, entry] of Object.entries(value.seedVariables)) {
+      assertString(entry, `sequence execution.seedVariables.${key}`)
+    }
   }
 }
 

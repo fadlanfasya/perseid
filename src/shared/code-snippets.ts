@@ -146,6 +146,12 @@ function prepareRequest(request: RequestDefinition, options: CodeSnippetOptions)
       queryParams.push({ key: keyName, value: valuePlaceholder })
     }
     notes.push('API key secret is kept as a placeholder and never exported in plaintext.')
+  } else if (request.auth.type === 'oauth2') {
+    const prefix = request.auth.headerPrefix?.trim() || 'Bearer'
+    if (!hasHeader('authorization')) {
+      headers.push({ key: 'Authorization', value: `${prefix} <OAUTH2_ACCESS_TOKEN>` })
+    }
+    notes.push(`OAuth 2.0 (${request.auth.grantType}) access token is represented as a placeholder and never exported in plaintext.`)
   }
 
   let body: RequestDefinition['body'] = request.body

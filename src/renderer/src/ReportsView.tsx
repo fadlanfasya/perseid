@@ -68,6 +68,22 @@ function StepDetail({ step, index }: { step: StepReport; index: number }) {
       {extractions.length > 0 && <div className="report-result-section"><strong>Extracted variables</strong>{extractions.map((extraction) => (
         <div className="report-check-row" key={extraction.extractionId}><span className={extraction.success ? 'check-passed' : 'check-failed'}>{extraction.success ? 'SET' : 'MISS'}</span><code>{`{{${extraction.variable}}}`}</code><span>{extraction.redacted ? '••••••••' : display(extraction.value)}</span></div>
       ))}</div>}
+      {(step.variables ?? []).length > 0 && (
+        <details className="report-result-section report-vars-details">
+          <summary><strong>Runtime variables ({(step.variables ?? []).length})</strong></summary>
+          <div className="runtime-vars-list">
+            {(step.variables ?? []).map((v) => (
+              <div className="runtime-var-row" key={v.key}>
+                <span className={`var-source-pill is-${v.source}`}>{v.source}</span>
+                <code className="runtime-var-key">{`{{${v.key}}}`}</code>
+                <span className={`runtime-var-val ${v.redacted ? 'is-redacted' : ''}`}>
+                  {v.redacted ? '••••••••' : (v.value || '—')}
+                </span>
+              </div>
+            ))}
+          </div>
+        </details>
+      )}
       {step.response && <ResponseViewer response={step.response} />}
     </article>
   )

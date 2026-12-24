@@ -136,13 +136,23 @@ func (b RequestBody) MarshalYAML() (any, error) {
 }
 
 type AuthConfig struct {
-	Type             string `json:"type" yaml:"type"` // "none" | "inherit" | "basic" | "bearer" | "apiKey"
+	Type             string `json:"type" yaml:"type"` // "none" | "inherit" | "basic" | "bearer" | "apiKey" | "oauth2"
 	Username         string `json:"username,omitempty" yaml:"username,omitempty"`
 	PasswordSecretID string `json:"passwordSecretId,omitempty" yaml:"passwordSecretId,omitempty"`
 	TokenSecretID    string `json:"tokenSecretId,omitempty" yaml:"tokenSecretId,omitempty"`
 	Key              string `json:"key,omitempty" yaml:"key,omitempty"`
 	Placement        string `json:"placement,omitempty" yaml:"placement,omitempty"` // "header" | "query"
 	ValueSecretID    string `json:"valueSecretId,omitempty" yaml:"valueSecretId,omitempty"`
+	GrantType        string `json:"grantType,omitempty" yaml:"grantType,omitempty"` // "client_credentials" | "authorization_code_pkce"
+	TokenURL         string `json:"tokenUrl,omitempty" yaml:"tokenUrl,omitempty"`
+	AuthURL          string `json:"authUrl,omitempty" yaml:"authUrl,omitempty"`
+	RedirectURI      string `json:"redirectUri,omitempty" yaml:"redirectUri,omitempty"`
+	ClientID         string `json:"clientId,omitempty" yaml:"clientId,omitempty"`
+	ClientSecretID   string `json:"clientSecretId,omitempty" yaml:"clientSecretId,omitempty"`
+	Scope            string `json:"scope,omitempty" yaml:"scope,omitempty"`
+	Audience         string `json:"audience,omitempty" yaml:"audience,omitempty"`
+	HeaderPrefix     string `json:"headerPrefix,omitempty" yaml:"headerPrefix,omitempty"`
+	ClientAuth       string `json:"clientAuth,omitempty" yaml:"clientAuth,omitempty"` // "body" | "header"
 }
 
 func (a AuthConfig) toWire() any {
@@ -169,6 +179,38 @@ func (a AuthConfig) toWire() any {
 			Placement     string `json:"placement" yaml:"placement"`
 			ValueSecretID string `json:"valueSecretId" yaml:"valueSecretId"`
 		}{Type: "apiKey", Key: a.Key, Placement: placement, ValueSecretID: a.ValueSecretID}
+	case "oauth2":
+		grantType := a.GrantType
+		if grantType == "" {
+			grantType = "client_credentials"
+		}
+		return struct {
+			Type           string `json:"type" yaml:"type"`
+			GrantType      string `json:"grantType" yaml:"grantType"`
+			TokenURL       string `json:"tokenUrl" yaml:"tokenUrl"`
+			AuthURL        string `json:"authUrl,omitempty" yaml:"authUrl,omitempty"`
+			RedirectURI    string `json:"redirectUri,omitempty" yaml:"redirectUri,omitempty"`
+			ClientID       string `json:"clientId" yaml:"clientId"`
+			ClientSecretID string `json:"clientSecretId,omitempty" yaml:"clientSecretId,omitempty"`
+			Scope          string `json:"scope,omitempty" yaml:"scope,omitempty"`
+			Audience       string `json:"audience,omitempty" yaml:"audience,omitempty"`
+			HeaderPrefix   string `json:"headerPrefix,omitempty" yaml:"headerPrefix,omitempty"`
+			ClientAuth     string `json:"clientAuth,omitempty" yaml:"clientAuth,omitempty"`
+			TokenSecretID  string `json:"tokenSecretId,omitempty" yaml:"tokenSecretId,omitempty"`
+		}{
+			Type:           "oauth2",
+			GrantType:      grantType,
+			TokenURL:       a.TokenURL,
+			AuthURL:        a.AuthURL,
+			RedirectURI:    a.RedirectURI,
+			ClientID:       a.ClientID,
+			ClientSecretID: a.ClientSecretID,
+			Scope:          a.Scope,
+			Audience:       a.Audience,
+			HeaderPrefix:   a.HeaderPrefix,
+			ClientAuth:     a.ClientAuth,
+			TokenSecretID:  a.TokenSecretID,
+		}
 	default:
 		t := a.Type
 		if t == "" {
@@ -188,6 +230,15 @@ func (a AuthConfig) MarshalYAML() (any, error) {
 	return a.toWire(), nil
 }
 
+type ResponseExample struct {
+	ID        string            `json:"id" yaml:"id"`
+	Name      string            `json:"name" yaml:"name"`
+	Status    int               `json:"status" yaml:"status"`
+	Headers   map[string]string `json:"headers" yaml:"headers"`
+	Body      string            `json:"body" yaml:"body"`
+	CreatedAt string            `json:"createdAt" yaml:"createdAt"`
+}
+
 type RequestScripts struct {
 	PreRequest   string `json:"preRequest,omitempty" yaml:"preRequest,omitempty"`
 	PostResponse string `json:"postResponse,omitempty" yaml:"postResponse,omitempty"`
@@ -205,6 +256,7 @@ type RequestDefinition struct {
 	Body        RequestBody          `json:"body" yaml:"body"`
 	Files       []RequestFileBinding `json:"files,omitempty" yaml:"files,omitempty"`
 	Scripts     *RequestScripts      `json:"scripts,omitempty" yaml:"scripts,omitempty"`
+	Examples    []ResponseExample    `json:"examples,omitempty" yaml:"examples,omitempty"`
 	TimeoutMs   int                  `json:"timeoutMs" yaml:"timeoutMs"`
 }
 
@@ -326,6 +378,7 @@ type StepCondition struct {
 type SequenceStep struct {
 	ID                string            `json:"id" yaml:"id"`
 	RequestID         string            `json:"requestId" yaml:"requestId"`
+	Disabled          bool              `json:"disabled,omitempty" yaml:"disabled,omitempty"`
 	DelayMs           int               `json:"delayMs,omitempty" yaml:"delayMs,omitempty"`
 	RetryCount        int               `json:"retryCount,omitempty" yaml:"retryCount,omitempty"`
 	RetryDelayMs      int               `json:"retryDelayMs,omitempty" yaml:"retryDelayMs,omitempty"`
@@ -361,22 +414,30 @@ type ExtractionResult struct {
 	Message      string `json:"message,omitempty"`
 }
 
+type StepVariableSnapshot struct {
+	Key      string `json:"key"`
+	Value    string `json:"value,omitempty"`
+	Source   string `json:"source"` // "environment" | "extracted" | "prompt" | "data" | "seed"
+	Redacted bool   `json:"redacted"`
+}
+
 type StepReport struct {
-	StepID         string             `json:"stepId"`
-	RequestID      string             `json:"requestId"`
-	RequestName    string             `json:"requestName"`
-	RequestMethod  string             `json:"requestMethod,omitempty"`
-	RequestURL     string             `json:"requestUrl,omitempty"`
-	Status         string             `json:"status"` // "passed" | "failed" | "skipped" | "cancelled"
-	StartedAt      string             `json:"startedAt,omitempty"`
-	DurationMs     int64              `json:"durationMs"`
-	Attempts       int                `json:"attempts,omitempty"`
-	DelayedMs      int                `json:"delayedMs,omitempty"`
-	IterationIndex *int               `json:"iterationIndex,omitempty"`
-	Response       *ResponseSummary   `json:"response,omitempty"`
-	Extractions    []ExtractionResult `json:"extractions"`
-	Assertions     []AssertionResult  `json:"assertions"`
-	Error          string             `json:"error,omitempty"`
+	StepID         string                 `json:"stepId"`
+	RequestID      string                 `json:"requestId"`
+	RequestName    string                 `json:"requestName"`
+	RequestMethod  string                 `json:"requestMethod,omitempty"`
+	RequestURL     string                 `json:"requestUrl,omitempty"`
+	Status         string                 `json:"status"` // "passed" | "failed" | "skipped" | "cancelled"
+	StartedAt      string                 `json:"startedAt,omitempty"`
+	DurationMs     int64                  `json:"durationMs"`
+	Attempts       int                    `json:"attempts,omitempty"`
+	DelayedMs      int                    `json:"delayedMs,omitempty"`
+	IterationIndex *int                   `json:"iterationIndex,omitempty"`
+	Response       *ResponseSummary       `json:"response,omitempty"`
+	Extractions    []ExtractionResult     `json:"extractions"`
+	Assertions     []AssertionResult      `json:"assertions"`
+	Variables      []StepVariableSnapshot `json:"variables,omitempty"`
+	Error          string                 `json:"error,omitempty"`
 }
 
 type RunIterationReport struct {
@@ -413,6 +474,21 @@ type SaveWorkspaceInput struct {
 	Sequences     []SequenceDefinition `json:"sequences"`
 	Settings      WorkspaceSettings    `json:"settings"`
 	SecretChanges map[string]*string   `json:"secretChanges"`
+}
+
+type FetchOAuth2TokenInput struct {
+	Auth AuthConfig `json:"auth"`
+}
+
+type FetchOAuth2TokenResult struct {
+	OK                 bool   `json:"ok"`
+	TokenType          string `json:"tokenType,omitempty"`
+	Scope              string `json:"scope,omitempty"`
+	ExpiresIn          int    `json:"expiresIn,omitempty"`
+	ExpiresAt          string `json:"expiresAt,omitempty"`
+	HasRefreshToken    bool   `json:"hasRefreshToken,omitempty"`
+	AccessTokenPreview string `json:"accessTokenPreview,omitempty"`
+	Error              string `json:"error,omitempty"`
 }
 
 type ExecuteRequestInput struct {
@@ -457,10 +533,13 @@ type ExecuteRequestResult struct {
 }
 
 type ExecuteSequenceInput struct {
-	RunID        string              `json:"runId"`
-	SequenceID   string              `json:"sequenceId"`
-	DataRows     []map[string]string `json:"dataRows,omitempty"`
-	DataFilePath string              `json:"dataFilePath,omitempty"`
+	RunID          string              `json:"runId"`
+	SequenceID     string              `json:"sequenceId"`
+	DataRows       []map[string]string `json:"dataRows,omitempty"`
+	DataFilePath   string              `json:"dataFilePath,omitempty"`
+	StartStepIndex *int                `json:"startStepIndex,omitempty"`
+	EndStepIndex   *int                `json:"endStepIndex,omitempty"`
+	SeedVariables  map[string]string   `json:"seedVariables,omitempty"`
 }
 
 type SequencePromptRequest struct {
@@ -695,6 +774,199 @@ type McpServerTestResult struct {
 	ServerVersion   string `json:"serverVersion,omitempty"`
 	ToolCount       int    `json:"toolCount,omitempty"`
 	ResourceCount   int    `json:"resourceCount,omitempty"`
+	Error           string `json:"error,omitempty"`
+}
+
+// Mini Load / Benchmark Runner contracts
+
+type SequenceLoadTestInput struct {
+	RunID       string `json:"runId"`
+	SequenceID  string `json:"sequenceId"`
+	Concurrency int    `json:"concurrency"`
+	Iterations  int    `json:"iterations"`
+	ThinkTimeMs int    `json:"thinkTimeMs,omitempty"`
+}
+
+type SequenceLoadProgressEvent struct {
+	RunID               string  `json:"runId"`
+	SequenceID          string  `json:"sequenceId"`
+	CompletedIterations int     `json:"completedIterations"`
+	TotalIterations     int     `json:"totalIterations"`
+	PassedIterations    int     `json:"passedIterations"`
+	FailedIterations    int     `json:"failedIterations"`
+	TotalRequests       int     `json:"totalRequests"`
+	FailedRequests      int     `json:"failedRequests"`
+	ElapsedMs           int64   `json:"elapsedMs"`
+	CurrentRPS          float64 `json:"currentRps"`
+	P50Ms               float64 `json:"p50Ms"`
+	P95Ms               float64 `json:"p95Ms"`
+	P99Ms               float64 `json:"p99Ms"`
+}
+
+type LoadTestHistogramBucket struct {
+	Label string `json:"label"`
+	Count int    `json:"count"`
+}
+
+type LoadTestStepMetric struct {
+	StepID      string  `json:"stepId"`
+	RequestName string  `json:"requestName"`
+	Method      string  `json:"method,omitempty"`
+	Count       int     `json:"count"`
+	Passed      int     `json:"passed"`
+	Failed      int     `json:"failed"`
+	ErrorRate   float64 `json:"errorRate"`
+	MinMs       float64 `json:"minMs"`
+	AvgMs       float64 `json:"avgMs"`
+	P50Ms       float64 `json:"p50Ms"`
+	P95Ms       float64 `json:"p95Ms"`
+	P99Ms       float64 `json:"p99Ms"`
+	MaxMs       float64 `json:"maxMs"`
+}
+
+type SequenceLoadTestResult struct {
+	RunID               string                    `json:"runId"`
+	SequenceID          string                    `json:"sequenceId"`
+	SequenceName        string                    `json:"sequenceName"`
+	Concurrency         int                       `json:"concurrency"`
+	Iterations          int                       `json:"iterations"`
+	CompletedIterations int                       `json:"completedIterations"`
+	PassedIterations    int                       `json:"passedIterations"`
+	FailedIterations    int                       `json:"failedIterations"`
+	Cancelled           bool                      `json:"cancelled"`
+	DurationMs          int64                     `json:"durationMs"`
+	TotalRequests       int                       `json:"totalRequests"`
+	FailedRequests      int                       `json:"failedRequests"`
+	ErrorRate           float64                   `json:"errorRate"`
+	RPS                 float64                   `json:"rps"`
+	MinMs               float64                   `json:"minMs"`
+	AvgMs               float64                   `json:"avgMs"`
+	P50Ms               float64                   `json:"p50Ms"`
+	P95Ms               float64                   `json:"p95Ms"`
+	P99Ms               float64                   `json:"p99Ms"`
+	MaxMs               float64                   `json:"maxMs"`
+	Histogram           []LoadTestHistogramBucket `json:"histogram"`
+	Steps               []LoadTestStepMetric      `json:"steps"`
+	SampleErrors        []string                  `json:"sampleErrors"`
+}
+
+// Built-in Local Mock Server contracts
+
+type StartMockServerInput struct {
+	CollectionID string `json:"collectionId"`
+	Port         int    `json:"port"`
+	LatencyMs    int    `json:"latencyMs,omitempty"`
+	EnableCORS   bool   `json:"enableCors"`
+}
+
+type MockRouteSummary struct {
+	Method       string `json:"method"`
+	Path         string `json:"path"`
+	RequestID    string `json:"requestId"`
+	RequestName  string `json:"requestName"`
+	ExampleCount int    `json:"exampleCount"`
+	Statuses     []int  `json:"statuses"`
+}
+
+type MockRequestLog struct {
+	ID                 string `json:"id"`
+	Timestamp          string `json:"timestamp"`
+	Method             string `json:"method"`
+	Path               string `json:"path"`
+	Query              string `json:"query,omitempty"`
+	Status             int    `json:"status"`
+	Matched            bool   `json:"matched"`
+	MatchedRoute       string `json:"matchedRoute,omitempty"`
+	MatchedRequestName string `json:"matchedRequestName,omitempty"`
+	ExampleName        string `json:"exampleName,omitempty"`
+	DurationMs         int64  `json:"durationMs"`
+}
+
+type MockServerStatus struct {
+	Running        bool               `json:"running"`
+	CollectionID   string             `json:"collectionId,omitempty"`
+	CollectionName string             `json:"collectionName,omitempty"`
+	Port           int                `json:"port,omitempty"`
+	BaseURL        string             `json:"baseUrl,omitempty"`
+	LatencyMs      int                `json:"latencyMs,omitempty"`
+	EnableCORS     bool               `json:"enableCors"`
+	Routes         []MockRouteSummary `json:"routes"`
+	RecentLogs     []MockRequestLog   `json:"recentLogs"`
+	Error          string             `json:"error,omitempty"`
+}
+
+// gRPC Client (Reflection + .proto) contracts
+
+type GrpcMethodSummary struct {
+	Service         string `json:"service"`
+	Method          string `json:"method"`
+	FullName        string `json:"fullName"`
+	InputType       string `json:"inputType"`
+	OutputType      string `json:"outputType"`
+	ClientStreaming bool   `json:"clientStreaming"`
+	ServerStreaming bool   `json:"serverStreaming"`
+	SampleRequest   string `json:"sampleRequest"`
+}
+
+type GrpcServiceSummary struct {
+	Name    string              `json:"name"`
+	Methods []GrpcMethodSummary `json:"methods"`
+}
+
+type GrpcSchemaResult struct {
+	OK       bool                 `json:"ok"`
+	Source   string               `json:"source,omitempty"` // "reflection" | "proto"
+	Services []GrpcServiceSummary `json:"services"`
+	Error    string               `json:"error,omitempty"`
+}
+
+type GrpcReflectInput struct {
+	Address          string            `json:"address"`
+	UseTLS           bool              `json:"useTls"`
+	AllowInsecureTLS bool              `json:"allowInsecureTls,omitempty"`
+	Metadata         map[string]string `json:"metadata,omitempty"`
+}
+
+type GrpcLoadProtoInput struct {
+	Content  string `json:"content"`
+	FileName string `json:"fileName,omitempty"`
+}
+
+type GrpcInvokeInput struct {
+	Address          string            `json:"address"`
+	UseTLS           bool              `json:"useTls"`
+	AllowInsecureTLS bool              `json:"allowInsecureTls,omitempty"`
+	Service          string            `json:"service"`
+	Method           string            `json:"method"`
+	PayloadJSON      string            `json:"payloadJson"`
+	Metadata         map[string]string `json:"metadata,omitempty"`
+	TimeoutMs        int               `json:"timeoutMs,omitempty"`
+}
+
+type GrpcInvokeResult struct {
+	OK               bool              `json:"ok"`
+	GrpcStatus       int               `json:"grpcStatus"`
+	GrpcStatusText   string            `json:"grpcStatusText"`
+	GrpcMessage      string            `json:"grpcMessage,omitempty"`
+	DurationMs       int64             `json:"durationMs"`
+	SizeBytes        int               `json:"sizeBytes"`
+	ResponseJSON     string            `json:"responseJson"`
+	ResponseHeaders  map[string]string `json:"responseHeaders"`
+	ResponseTrailers map[string]string `json:"responseTrailers"`
+	Error            string            `json:"error,omitempty"`
+}
+
+type UpdateCheckResult struct {
+	OK              bool   `json:"ok"`
+	CurrentVersion  string `json:"currentVersion"`
+	LatestVersion   string `json:"latestVersion,omitempty"`
+	UpdateAvailable bool   `json:"updateAvailable"`
+	ReleaseName     string `json:"releaseName,omitempty"`
+	ReleaseURL      string `json:"releaseUrl,omitempty"`
+	DownloadURL     string `json:"downloadUrl,omitempty"`
+	PublishedAt     string `json:"publishedAt,omitempty"`
+	Notes           string `json:"notes,omitempty"`
+	CheckedAt       string `json:"checkedAt,omitempty"`
 	Error           string `json:"error,omitempty"`
 }
 

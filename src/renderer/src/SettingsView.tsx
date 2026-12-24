@@ -5,6 +5,7 @@ import type {
   McpServerTestResult,
   PickWorkspaceFolderResult,
   SwitchWorkspaceStorageInput,
+  UpdateCheckResult,
   WorkspaceStorageInfo
 } from '../../shared/ipc'
 import {
@@ -20,6 +21,10 @@ type McpCatalogFilter = 'all' | 'inspect' | 'execute' | 'manage' | 'resources'
 interface SettingsViewProps {
   settings: WorkspaceSettings
   environments: Environment[]
+  appVersion?: string
+  updateInfo?: UpdateCheckResult | null
+  checkingUpdate?: boolean
+  onCheckUpdates?: () => Promise<void>
   storageName: string
   storageInfo?: WorkspaceStorageInfo | null
   hasUnsavedChanges?: boolean
@@ -51,6 +56,10 @@ const CLIENT_FORMAT_OPTIONS: { id: McpClientFormat; label: string; hint: string 
 export function SettingsView({
   settings,
   environments,
+  appVersion = '0.1.0',
+  updateInfo,
+  checkingUpdate = false,
+  onCheckUpdates,
   storageName,
   storageInfo,
   hasUnsavedChanges = false,
@@ -440,6 +449,78 @@ export function SettingsView({
               </p>
             </div>
             <span className="active-badge">{storageInfo?.mode === 'folder' ? 'Git folder' : 'Local only'}</span>
+          </section>
+
+          <section className="settings-card settings-update-card">
+            <div className="settings-card-head">
+              <div>
+                <h3>Software updates</h3>
+                <p>Current version: <strong>v{appVersion}</strong> · Checks GitHub Releases without sending workspace data.</p>
+              </div>
+              <div className="button-row">
+                <button
+                  type="button"
+                  className="button button-small button-secondary"
+                  disabled={checkingUpdate || !onCheckUpdates}
+                  onClick={() => { void onCheckUpdates?.() }}
+                >
+                  {checkingUpdate ? 'Checking…' : 'Check for updates'}
+                </button>
+                {updateInfo?.ok && updateInfo.updateAvailable && updateInfo.downloadUrl && (
+                  <button
+                    type="button"
+                    className="button button-small"
+                    onClick={() => {
+                      const target = updateInfo.downloadUrl || updateInfo.releaseUrl
+                      if (!target) return
+                      if (window.perseid?.openExternalUrl) {
+                        void window.perseid.openExternalUrl(target)
+                      } else {
+                        window.open(target, '_blank', 'noopener,noreferrer')
+                      }
+                    }}
+                  >
+                    Download v{updateInfo.latestVersion}
+                  </button>
+                )}
+              </div>
+            </div>
+
+            {updateInfo && (
+              updateInfo.error ? (
+                <div className="settings-update-status is-error" role="alert">
+                  {updateInfo.error}
+                </div>
+              ) : updateInfo.updateAvailable ? (
+                <div className="settings-update-status is-available" role="status">
+                  <div className="settings-update-status-row">
+                    <strong>New version available: v{updateInfo.latestVersion}</strong>
+                    {updateInfo.releaseUrl && (
+                      <button
+                        type="button"
+                        className="button button-small button-secondary"
+                        onClick={() => {
+                          if (window.perseid?.openExternalUrl) {
+                            void window.perseid.openExternalUrl(updateInfo.releaseUrl!)
+                          } else {
+                            window.open(updateInfo.releaseUrl, '_blank', 'noopener,noreferrer')
+                          }
+                        }}
+                      >
+                        Release notes
+                      </button>
+                    )}
+                  </div>
+                  {updateInfo.notes && (
+                    <pre className="settings-update-notes">{updateInfo.notes}</pre>
+                  )}
+                </div>
+              ) : (
+                <div className="settings-update-status is-ok" role="status">
+                  You&apos;re up to date (v{updateInfo.currentVersion}).
+                </div>
+              )
+            )}
           </section>
         </>
       )}

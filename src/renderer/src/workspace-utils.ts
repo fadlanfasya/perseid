@@ -55,14 +55,47 @@ export function createSequenceStep(requestId: string): SequenceStep {
   }
 }
 
-export function flattenRequests(collections: Collection[]): RequestDefinition[] {
-  const requests: RequestDefinition[] = []
-  const visit = (container: Collection | CollectionFolder) => {
-    requests.push(...container.requests)
-    container.folders.forEach(visit)
+export function cloneSequenceStep(step: SequenceStep): SequenceStep {
+  const clone = structuredClone(step)
+  clone.id = createId()
+  clone.extractions = clone.extractions.map((entry) => ({ ...entry, id: createId() }))
+  clone.assertions = clone.assertions.map((entry) => ({ ...entry, id: createId() }))
+  if (clone.prompts) {
+    clone.prompts = clone.prompts.map((entry) => ({ ...entry, id: createId() }))
   }
-  collections.forEach(visit)
-  return requests
+  return clone
+}
+
+export interface RequestWithLocation {
+  request: RequestDefinition
+  collectionId: string
+  collectionName: string
+  folderPath: string[]
+}
+
+export function flattenRequestsWithLocation(collections: Collection[]): RequestWithLocation[] {
+  const items: RequestWithLocation[] = []
+  const visit = (
+    container: Collection | CollectionFolder,
+    collectionId: string,
+    collectionName: string,
+    folderPath: string[]
+  ) => {
+    for (const request of container.requests) {
+      items.push({ request, collectionId, collectionName, folderPath })
+    }
+    for (const folder of container.folders) {
+      visit(folder, collectionId, collectionName, [...folderPath, folder.name])
+    }
+  }
+  for (const collection of collections) {
+    visit(collection, collection.id, collection.name, [])
+  }
+  return items
+}
+
+export function flattenRequests(collections: Collection[]): RequestDefinition[] {
+  return flattenRequestsWithLocation(collections).map((entry) => entry.request)
 }
 
 export function findContainer(collections: Collection[], id: string): Collection | CollectionFolder | undefined {
@@ -107,6 +140,10 @@ function findRequestInContainer(container: Collection | CollectionFolder, id: st
     if (nested) return nested
   }
   return undefined
+}
+
+export function findRequestParentId(collections: Collection[], id: string): string | undefined {
+  return findRequestParent(collections, id)?.id
 }
 
 function findRequestParent(collections: Collection[], id: string): Collection | CollectionFolder | undefined {
@@ -161,6 +198,9 @@ function cloneRequestWithFreshIds(request: RequestDefinition, appendCopySuffix: 
   clone.headers.forEach((entry) => { entry.id = createId() })
   if (clone.body.type === 'urlencoded' || clone.body.type === 'multipart') {
     clone.body.fields.forEach((entry) => { entry.id = createId() })
+  }
+  if (clone.examples) {
+    clone.examples.forEach((entry) => { entry.id = createId() })
   }
   return clone
 }

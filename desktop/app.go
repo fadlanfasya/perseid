@@ -17,14 +17,16 @@ import (
 	"github.com/wailsapp/wails/v2/pkg/runtime"
 )
 
-const appVersion = "0.1.0"
+const appVersion = "0.2.0"
 
 type App struct {
-	ctx       context.Context
-	store     *WorkspaceManager
-	vault     *VaultManager
-	cookieJar *CookieJar
-	realtime  *RealtimeManager
+	ctx        context.Context
+	store      *WorkspaceManager
+	vault      *VaultManager
+	cookieJar  *CookieJar
+	realtime   *RealtimeManager
+	mockServer *MockServerManager
+	grpcClient *GrpcClientManager
 
 	mu      sync.Mutex
 	cancels map[string]context.CancelFunc
@@ -39,12 +41,14 @@ func NewApp() *App {
 	// Shares the exact same %APPDATA%\perseid directory as Electron & perseid-cli!
 	userDataDir := filepath.Join(cfgDir, "perseid")
 	return &App{
-		store:     NewWorkspaceManager(userDataDir),
-		vault:     NewVaultManager(userDataDir),
-		cookieJar: NewCookieJar(),
-		realtime:  NewRealtimeManager(),
-		cancels:   map[string]context.CancelFunc{},
-		prompts:   map[string]chan SequencePromptResponse{},
+		store:      NewWorkspaceManager(userDataDir),
+		vault:      NewVaultManager(userDataDir),
+		cookieJar:  NewCookieJar(),
+		realtime:   NewRealtimeManager(),
+		mockServer: NewMockServerManager(),
+		grpcClient: NewGrpcClientManager(),
+		cancels:    map[string]context.CancelFunc{},
+		prompts:    map[string]chan SequencePromptResponse{},
 	}
 }
 
@@ -54,6 +58,7 @@ func (a *App) startup(ctx context.Context) {
 
 func (a *App) shutdown(ctx context.Context) {
 	a.realtime.CloseAll()
+	_ = a.mockServer.Stop()
 	a.mu.Lock()
 	for _, cancel := range a.cancels {
 		cancel()
@@ -246,6 +251,160 @@ func (a *App) ClearCookies() {
 	a.cookieJar.Clear()
 }
 
+func (a *App) FetchOAuth2Token(raw string) (string, error) {
+	var in FetchOAuth2TokenInput
+	if err := json.Unmarshal([]byte(raw), &in); err != nil {
+		return "", err
+	}
+	rt, _, err := a.store.GetRuntimeEnvironment()
+	if err != nil {
+		return "", err
+	}
+	res := FetchOAuth2TokenInteractive(context.Background(), in.Auth, rt, func(targetURL string) {
+		if a.ctx != nil {
+			runtime.BrowserOpenURL(a.ctx, targetURL)
+		}
+	})
+	return mustJSON(res), nil
+}
+
+func (a *App) ClearOAuth2Tokens() {
+	ClearOAuth2TokenCache()
+}
+
+func (a *App) RunSequenceLoadTest(raw string) (string, error) {
+	var in SequenceLoadTestInput
+	if err := json.Unmarshal([]byte(raw), &in); err != nil {
+		return "", err
+	}
+	rt, ws, err := a.store.GetRuntimeEnvironment()
+	if err != nil {
+		return "", err
+	}
+	var target *SequenceDefinition
+	for i := range ws.Sequences {
+		if ws.Sequences[i].ID == in.SequenceID {
+			s := ws.Sequences[i]
+			target = &s
+			break
+		}
+	}
+	if target == nil {
+		return "", fmt.Errorf("sequence %q not found", in.SequenceID)
+	}
+
+	runCtx, cancel := context.WithCancel(context.Background())
+	a.mu.Lock()
+	a.cancels[in.RunID] = cancel
+	a.mu.Unlock()
+	defer func() {
+		cancel()
+		a.mu.Lock()
+		delete(a.cancels, in.RunID)
+		a.mu.Unlock()
+	}()
+
+	res := ExecuteSequenceLoadTest(runCtx, in, *target, ws.Collections, rt, func(ev SequenceLoadProgressEvent) {
+		if a.ctx != nil {
+			runtime.EventsEmit(a.ctx, "sequence:load-progress", mustJSON(ev))
+		}
+	})
+	return mustJSON(res), nil
+}
+
+func (a *App) StartMockServer(raw string) (string, error) {
+	var in StartMockServerInput
+	if err := json.Unmarshal([]byte(raw), &in); err != nil {
+		return "", err
+	}
+	_, ws, err := a.store.GetRuntimeEnvironment()
+	if err != nil {
+		return "", err
+	}
+	var target *Collection
+	for i := range ws.Collections {
+		if ws.Collections[i].ID == in.CollectionID {
+			c := ws.Collections[i]
+			target = &c
+			break
+		}
+	}
+	if target == nil {
+		return mustJSON(MockServerStatus{Running: false, Routes: []MockRouteSummary{}, RecentLogs: []MockRequestLog{}, Error: "Selected collection was not found."}), nil
+	}
+	st, startErr := a.mockServer.Start(*target, in, func(entry MockRequestLog) {
+		if a.ctx != nil {
+			runtime.EventsEmit(a.ctx, "mock:log", mustJSON(entry))
+		}
+	})
+	if startErr != nil {
+		st.Error = startErr.Error()
+	}
+	return mustJSON(st), nil
+}
+
+func (a *App) StopMockServer() (string, error) {
+	_ = a.mockServer.Stop()
+	return mustJSON(a.mockServer.Status()), nil
+}
+
+func (a *App) GetMockServerStatus() (string, error) {
+	return mustJSON(a.mockServer.Status()), nil
+}
+
+func (a *App) GrpcLoadProto(raw string) (string, error) {
+	var in GrpcLoadProtoInput
+	if err := json.Unmarshal([]byte(raw), &in); err != nil {
+		return "", err
+	}
+	return mustJSON(a.grpcClient.LoadProto(in)), nil
+}
+
+func (a *App) GrpcReflect(raw string) (string, error) {
+	var in GrpcReflectInput
+	if err := json.Unmarshal([]byte(raw), &in); err != nil {
+		return "", err
+	}
+	rt, _, err := a.store.GetRuntimeEnvironment()
+	if err != nil {
+		return "", err
+	}
+	return mustJSON(a.grpcClient.Reflect(context.Background(), in, rt)), nil
+}
+
+func (a *App) GrpcInvoke(raw string) (string, error) {
+	var in GrpcInvokeInput
+	if err := json.Unmarshal([]byte(raw), &in); err != nil {
+		return "", err
+	}
+	rt, _, err := a.store.GetRuntimeEnvironment()
+	if err != nil {
+		return "", err
+	}
+	return mustJSON(a.grpcClient.Invoke(context.Background(), in, rt)), nil
+}
+
+func (a *App) CheckForUpdates() (string, error) {
+	rt, _, err := a.store.GetRuntimeEnvironment()
+	if err != nil {
+		rt = RuntimeEnvironment{Variables: map[string]string{}}
+	}
+	return mustJSON(CheckGitHubLatestRelease(context.Background(), githubLatestReleaseAPI, appVersion, rt)), nil
+}
+
+func (a *App) OpenExternalURL(targetURL string) bool {
+	trimmed := strings.TrimSpace(targetURL)
+	lower := strings.ToLower(trimmed)
+	if !strings.HasPrefix(lower, "https://") && !strings.HasPrefix(lower, "http://") {
+		return false
+	}
+	if a.ctx != nil {
+		runtime.BrowserOpenURL(a.ctx, trimmed)
+		return true
+	}
+	return false
+}
+
 func (a *App) ExecuteSequence(raw string) (string, error) {
 	var in ExecuteSequenceInput
 	if err := json.Unmarshal([]byte(raw), &in); err != nil {
@@ -298,6 +457,9 @@ func (a *App) ExecuteSequence(raw string) (string, error) {
 	var batchedHistory []HistoryEntry
 
 	report, secrets := ExecuteSequenceRun(runCtx, in.RunID, *target, ws.Collections, rt, a.cookieJar, dataRows, SequenceCallbacks{
+		StartStepIndex: in.StartStepIndex,
+		EndStepIndex:   in.EndStepIndex,
+		SeedVariables:  in.SeedVariables,
 		OnProgress: func(ev SequenceStepProgressEvent) {
 			if a.ctx == nil {
 				return
@@ -762,7 +924,7 @@ func (a *App) TestMcpServer() string {
 	}
 
 	_, _ = fmt.Fprintf(stdin, "%s\n%s\n%s\n%s\n",
-		`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"perseid-desktop","version":"0.1.0"}}}`,
+		fmt.Sprintf(`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"perseid-desktop","version":%q}}}`, appVersion),
 		`{"jsonrpc":"2.0","method":"notifications/initialized"}`,
 		`{"jsonrpc":"2.0","id":2,"method":"tools/list"}`,
 		`{"jsonrpc":"2.0","id":3,"method":"resources/list"}`,

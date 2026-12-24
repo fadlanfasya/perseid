@@ -129,7 +129,7 @@ export function createPerseidMcpServer(options: PerseidMcpServerOptions): McpSer
   const server = new McpServer({
     serverInfo: {
       name: 'perseid',
-      version: options.version ?? '0.1.0'
+      version: options.version ?? '0.2.0'
     },
     instructions: SERVER_INSTRUCTIONS
   })

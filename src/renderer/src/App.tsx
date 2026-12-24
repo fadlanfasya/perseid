@@ -6,6 +6,7 @@ import type {
   GitSyncStatus,
   SequencePromptRequest,
   SwitchWorkspaceStorageInput,
+  UpdateCheckResult,
   VaultStatus,
   WorkspaceReloadResult,
   WorkspaceStorageInfo
@@ -17,7 +18,9 @@ import { CommandPalette } from './CommandPalette'
 import { DocsView } from './DocsView'
 import { EnvironmentsView } from './EnvironmentsView'
 import { GitSyncPopover } from './GitSyncPopover'
+import { GrpcView } from './GrpcView'
 import { HistoryView } from './HistoryView'
+import { MockServerView } from './MockServerView'
 import { RealtimeView } from './RealtimeView'
 import { ReportsView } from './ReportsView'
 import { SequencesView } from './SequencesView'
@@ -28,7 +31,7 @@ import perseidHorizontalColor from './assets/perseid-horizontal-color.svg'
 import perseidHorizontalDark from './assets/perseid-horizontal-dark.svg'
 import { cloneRequest, createCollection, createId } from './workspace-utils'
 
-type Section = 'collections' | 'environments' | 'vault' | 'history' | 'sequences' | 'reports' | 'docs' | 'streams' | 'settings'
+type Section = 'collections' | 'environments' | 'vault' | 'history' | 'sequences' | 'reports' | 'docs' | 'streams' | 'mock' | 'grpc' | 'settings'
 
 const navigation: { id: Section; label: string; detail: string; icon: ReactNode }[] = [
   {
@@ -107,6 +110,29 @@ const navigation: { id: Section; label: string; detail: string; icon: ReactNode 
     )
   },
   {
+    id: 'mock',
+    label: 'Mock',
+    detail: 'Built-in local HTTP mock server',
+    icon: (
+      <svg width="18" height="18" viewBox="0 0 18 18" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+        <rect x="2.5" y="3" width="13" height="5" rx="1.2" />
+        <rect x="2.5" y="10" width="13" height="5" rx="1.2" />
+        <circle cx="5.5" cy="5.5" r="0.8" fill="currentColor" stroke="none" />
+        <circle cx="5.5" cy="12.5" r="0.8" fill="currentColor" stroke="none" />
+      </svg>
+    )
+  },
+  {
+    id: 'grpc',
+    label: 'gRPC',
+    detail: 'gRPC Reflection & .proto client',
+    icon: (
+      <svg width="18" height="18" viewBox="0 0 18 18" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+        <path d="M4 6l-2 3 2 3M14 6l2 3-2 3M10.5 4.5l-3 9" />
+      </svg>
+    )
+  },
+  {
     id: 'settings',
     label: 'Settings',
     detail: 'Local preferences',
@@ -149,12 +175,15 @@ function App() {
   const [activePrompt, setActivePrompt] = useState<SequencePromptRequest | null>(null)
   const [paletteOpen, setPaletteOpen] = useState(false)
   const [pendingRequestId, setPendingRequestId] = useState<string | null>(null)
+  const [mockCollectionId, setMockCollectionId] = useState<string | null>(null)
   const [openImportCounter, setOpenImportCounter] = useState(0)
   const [storageInfo, setStorageInfo] = useState<WorkspaceStorageInfo | null>(null)
   const [gitSyncStatus, setGitSyncStatus] = useState<GitSyncStatus | null>(null)
   const [gitSyncOpen, setGitSyncOpen] = useState(false)
   const gitPillAnchorRef = useRef<HTMLDivElement | null>(null)
   const [vaultStatus, setVaultStatus] = useState<VaultStatus>({ unlocked: false, hasPassphrase: false, secretCount: 0 })
+  const [updateInfo, setUpdateInfo] = useState<UpdateCheckResult | null>(null)
+  const [checkingUpdate, setCheckingUpdate] = useState(false)
   const workspaceRef = useRef<WorkspaceData | null>(null)
   const secretChangesRef = useRef<Record<string, string | null>>({})
   workspaceRef.current = workspace
@@ -207,11 +236,45 @@ function App() {
       if (active) setActivePrompt(promptRequest)
     })
 
+    // Gentle non-blocking startup update check (silent if offline)
+    const updateTimer = window.setTimeout(() => {
+      if (!active || !window.perseid?.checkForUpdates) return
+      window.perseid.checkForUpdates()
+        .then((res) => {
+          if (active && res.ok) setUpdateInfo(res)
+        })
+        .catch(() => { /* offline / local-first */ })
+    }, 4000)
+
     return () => {
       active = false
+      window.clearTimeout(updateTimer)
       unsubscribePrompt()
     }
   }, [])
+
+  async function handleCheckForUpdates(): Promise<void> {
+    if (!window.perseid?.checkForUpdates || checkingUpdate) return
+    setCheckingUpdate(true)
+    try {
+      const res = await window.perseid.checkForUpdates()
+      setUpdateInfo(res)
+      if (res.ok && res.updateAvailable && res.latestVersion) {
+        setNotice(`Update available: Perseid v${res.latestVersion}.`)
+      } else if (res.ok) {
+        setNotice(`Perseid v${res.currentVersion} is up to date.`)
+      }
+    } catch (reason) {
+      setUpdateInfo({
+        ok: false,
+        currentVersion: appInfo?.version ?? '0.1.0',
+        updateAvailable: false,
+        error: errorMessage(reason)
+      })
+    } finally {
+      setCheckingUpdate(false)
+    }
+  }
 
   function changeWorkspace(mutator: (draft: WorkspaceData) => void): void {
     setWorkspace((current) => {
@@ -473,7 +536,12 @@ function App() {
     sequenceId: string,
     runId: string,
     dataRows?: Array<Record<string, string>>,
-    dataFilePath?: string
+    dataFilePath?: string,
+    options?: {
+      startStepIndex?: number
+      endStepIndex?: number
+      seedVariables?: Record<string, string>
+    }
   ): Promise<RunReport> {
     const saved = await saveWorkspace()
     if (!saved) throw new Error('Save the workspace before running this sequence.')
@@ -481,7 +549,12 @@ function App() {
       runId,
       sequenceId,
       ...(dataRows && dataRows.length > 0 ? { dataRows } : {}),
-      ...(dataFilePath ? { dataFilePath } : {})
+      ...(dataFilePath ? { dataFilePath } : {}),
+      ...(options?.startStepIndex !== undefined ? { startStepIndex: options.startStepIndex } : {}),
+      ...(options?.endStepIndex !== undefined ? { endStepIndex: options.endStepIndex } : {}),
+      ...(options?.seedVariables && Object.keys(options.seedVariables).length > 0
+        ? { seedVariables: options.seedVariables }
+        : {})
     })
     try {
       setRunReports(await window.perseid.getRunReports())
@@ -700,6 +773,19 @@ function App() {
           </div>
         </div>
         <div className="topbar-actions">
+          {updateInfo?.ok && updateInfo.updateAvailable && updateInfo.latestVersion && (
+            <button
+              type="button"
+              className="update-topbar-pill"
+              title={`Perseid v${updateInfo.latestVersion} is available — click to view details`}
+              onClick={() => {
+                setSettingsTab('general')
+                setSection('settings')
+              }}
+            >
+              ↑ Update v{updateInfo.latestVersion}
+            </button>
+          )}
           <button
             type="button"
             className="palette-trigger"
@@ -853,6 +939,10 @@ function App() {
                       setError(null)
                       setNotice(message)
                     }}
+                    onOpenMockServer={(colId) => {
+                      setMockCollectionId(colId)
+                      setSection('mock')
+                    }}
                   />
                 </div>
                 <div className="workspace-section-keepalive" hidden={section !== 'sequences'}>
@@ -864,6 +954,7 @@ function App() {
                     onChange={(mutator) => changeWorkspace((draft) => { mutator(draft.sequences) })}
                     onRun={executeSequence}
                     onCancel={(runId) => { void cancelRequest(runId) }}
+                    onSaveWorkspace={() => saveWorkspace({ silent: true })}
                     onOpenReports={() => setSection('reports')}
                     onOpenRequest={openRequestInCollections}
                   />
@@ -906,10 +997,33 @@ function App() {
                   />
                 ) : section === 'streams' ? (
                   <RealtimeView />
+                ) : section === 'mock' ? (
+                  <MockServerView
+                    collections={workspace.collections}
+                    initialCollectionId={mockCollectionId}
+                    onSaveWorkspace={() => saveWorkspace({ silent: true })}
+                    onNotify={(message) => {
+                      setError(null)
+                      setNotice(message)
+                    }}
+                  />
+                ) : section === 'grpc' ? (
+                  <GrpcView
+                    environment={workspace.environments.find((environment) => environment.id === workspace.settings.activeEnvironmentId)}
+                    onUpdateVariable={updateEnvironmentVariable}
+                    onNotify={(message) => {
+                      setError(null)
+                      setNotice(message)
+                    }}
+                  />
                 ) : section === 'settings' ? (
                   <SettingsView
                     settings={workspace.settings}
                     environments={workspace.environments}
+                    appVersion={appInfo?.version ?? '0.1.0'}
+                    updateInfo={updateInfo}
+                    checkingUpdate={checkingUpdate}
+                    onCheckUpdates={handleCheckForUpdates}
                     storageName={
                       storageInfo?.mode === 'folder'
                         ? 'Git-native YAML folder / schema v1'

@@ -327,4 +327,46 @@ describe('sequential API runner', () => {
       '2:skipped'
     ])
   })
+
+  it('skips disabled steps and supports partial range runs with seedVariables', async () => {
+    const stepOne = savedRequest(`${api.baseUrl}/api/health`)
+    const stepTwo = savedRequest(`${api.baseUrl}/api/echo`, {
+      headers: [{ id: 'h-seed', key: 'X-Test', value: '{{carriedToken}}', enabled: true }]
+    })
+    const stepThree = savedRequest(`${api.baseUrl}/api/health`)
+    const sequence: SequenceDefinition = {
+      id: 'seq-disabled-range',
+      name: 'Disabled & Partial Flow',
+      steps: [
+        makeStep(stepOne.id, { disabled: true }),
+        makeStep(stepTwo.id, {
+          assertions: [{ id: 'a-seed', source: 'json', path: 'testHeader', operator: 'equals', expected: 'tok-999' }]
+        }),
+        makeStep(stepThree.id)
+      ]
+    }
+
+    const fullReport = await executeSequence({
+      runId: 'run-disabled',
+      sequence,
+      collections: collectionWith(stepOne, stepTwo, stepThree),
+      runtime: runtime(),
+      seedVariables: { carriedToken: 'tok-999' }
+    })
+    expect(fullReport.status).toBe('passed')
+    expect(fullReport.steps.map((s) => s.status)).toEqual(['skipped', 'passed', 'passed'])
+    expect(fullReport.steps[0].error).toContain('disabled')
+
+    const singleReport = await executeSequence({
+      runId: 'run-single',
+      sequence,
+      collections: collectionWith(stepOne, stepTwo, stepThree),
+      runtime: runtime(),
+      startStepIndex: 1,
+      endStepIndex: 1,
+      seedVariables: { carriedToken: 'tok-999' }
+    })
+    expect(singleReport.status).toBe('passed')
+    expect(singleReport.steps.map((s) => s.status)).toEqual(['skipped', 'passed', 'skipped'])
+  })
 })

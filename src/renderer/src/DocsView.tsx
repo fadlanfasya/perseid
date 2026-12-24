@@ -240,6 +240,30 @@ export function DocsView({ collections, activeEnvironment, onOpenRequest }: Docs
                         </div>
                       )}
 
+                      {(request.examples?.length ?? 0) > 0 && (
+                        <div className="docs-section">
+                          <strong>Response examples ({request.examples!.length})</strong>
+                          <div className="docs-examples-list">
+                            {request.examples!.map((ex) => {
+                              const isOk = ex.status >= 200 && ex.status < 400
+                              return (
+                                <details className="docs-example-card" key={ex.id} open={request.examples!.length === 1}>
+                                  <summary>
+                                    <span className={`response-status ${isOk ? 'ok' : 'bad'}`}>{ex.status}</span>
+                                    <span>{ex.name || `HTTP ${ex.status}`}</span>
+                                  </summary>
+                                  {ex.body.trim() ? (
+                                    <pre className="code-snippet-pre"><code>{ex.body}</code></pre>
+                                  ) : (
+                                    <p className="docs-example-empty">Empty body</p>
+                                  )}
+                                </details>
+                              )
+                            })}
+                          </div>
+                        </div>
+                      )}
+
                       <details className="docs-curl-details">
                         <summary>Example cURL</summary>
                         <pre className="code-snippet-pre"><code>{curlPreview}</code></pre>
