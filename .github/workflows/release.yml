@@ -94,6 +94,10 @@ jobs:
       - name: Run Go backend tests
         run: npm run test:go
 
+      - name: Install NSIS (makensis)
+        shell: pwsh
+        run: choco install nsis -y --no-progress
+
       - name: Build Windows installer & portable binary
         run: npm run dist:wails
 
