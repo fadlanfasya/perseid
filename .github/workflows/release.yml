@@ -88,6 +88,9 @@ jobs:
       - name: Install npm dependencies
         run: npm ci
 
+      - name: Build frontend UI (required by go:embed)
+        run: npm run build:wails:ui
+
       - name: Run Go backend tests
         run: npm run test:go
 
